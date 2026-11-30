@@ -8,8 +8,9 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
+from .spreadsheet import csv_cell
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import auth, customer_success as cs, exports, storage, workflow
+from . import auth, customer_success as cs, exports, sales, storage, workflow
 from datetime import date
 import csv
 import os
@@ -37,7 +38,10 @@ async def invalid_request(request: Request, error: RequestValidationError):
 async def workspace(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/"):
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("X-RentFlow-Request") != "1":
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and (
+            request.headers.get("X-RentFlow-Request") != "1"
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"
+        ):
             return JSONResponse({"detail": "この操作はアプリから実行してください。"}, 403)
         if path not in {"/api/auth/login", "/api/health"}:
             account = await run_in_threadpool(auth.session, request.cookies.get(auth.COOKIE))
@@ -56,7 +60,14 @@ async def workspace(request: Request, call_next):
                 storage.organization.reset(token)
             response.headers["Cache-Control"] = "no-store"
             return response
-    return await call_next(request)
+    response = await call_next(request)
+    if os.environ.get("RENTFLOW_STATIC_DIR") and not path.startswith("/api/"):
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def roles(*allowed):
@@ -137,20 +148,20 @@ def delinquents_csv():
     writer = csv.writer(output)
     writer.writerow(["物件", "部屋", "契約者", "電話番号", "請求額", "入金額", "未回収額", "期限"])
     for row in result["delinquents"]:
-        writer.writerow([row["property_name"], row["room"], row["name"], row["phone"],
-                         row["expected"], row["paid"], row["balance"], row["due_date"]])
+        writer.writerow(map(csv_cell, [row["property_name"], row["room"], row["name"], row["phone"],
+                         row["expected"], row["paid"], row["balance"], row["due_date"]]))
     return Response("\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="delinquents-demo.csv"'})
 
 
 def check_month(month: str):
-    if month not in storage.MONTHS:
+    if month not in sales.months():
         raise HTTPException(404, "対象月が見つかりません。")
 
 
 @app.get("/api/months", dependencies=[Depends(ledger_reader)])
 def months():
-    return {"months": storage.MONTHS}
+    return {"months": sales.months(), "sales_date": sales.demo_date()}
 
 
 @app.get("/api/months/{month}", dependencies=[Depends(ledger_reader)])
@@ -324,3 +335,15 @@ def task_handoff(ticket_id: int, account=Depends(roles("admin", "support"))):
             return cs.handoff(db, ticket_id)
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/months/{month}/sample.csv", dependencies=[Depends(ledger_reader)])
+def sample_csv(month: str):
+    check_month(month)
+    return Response(sales.sample_csv(month), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="rentflow-sample-{month}.csv"'})
+
+
+if static_dir := os.environ.get("RENTFLOW_STATIC_DIR"):
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="sales-dashboard")

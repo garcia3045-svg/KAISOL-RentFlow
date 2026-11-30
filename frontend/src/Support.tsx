@@ -22,6 +22,7 @@ const decisions: Record<string, Record<string, string>> = {
 };
 const priorities = { low: '低', medium: '中', high: '高' };
 const impacts = { single: '単一顧客', multiple: '複数顧客', all: '全顧客' };
+type Handoff = { ticket_id: number; product: string; category: string; scope: string; stage: string };
 type Ticket = {
   id: number; product: string; customer?: string; category: keyof typeof categories; topic: keyof typeof topics; description: string;
   status: string; parent_status?: string; faq: string;
@@ -70,6 +71,7 @@ export function Support({ account }: { account: Account }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [handoff, setHandoff] = useState<Handoff | null>(null);
   const staff = account.role === 'admin' || account.role === 'support';
   useEffect(() => {
     if (!open) return;
@@ -84,6 +86,7 @@ export function Support({ account }: { account: Account }) {
     try {
       setTickets(await post<Ticket[]>(path, body));
       setMessage('更新しました。');
+      setHandoff(null);
       return true;
     } catch (cause) {
       setError((cause as Error).message);
@@ -96,10 +99,10 @@ export function Support({ account }: { account: Account }) {
       {open ? 'サポートを閉じる' : 'サポート'}
     </button>
     {open && <section className={`support-window ${consoleMode ? 'support-console' : ''}`} aria-label="KAISOL サポート">
-      <div className="support-heading"><h2>{consoleMode ? (account.role === 'admin' ? 'CEO 承認ダッシュボード' : 'CS 管理画面') : 'KAISOL サポート'}</h2>
+      <div className="support-header"><div className="support-heading"><h2>{consoleMode ? (account.role === 'admin' ? 'CEO 承認ダッシュボード' : 'CS 管理画面') : 'KAISOL サポート'}</h2>
         {staff && <button onClick={() => setConsoleMode(!consoleMode)}>{consoleMode ? 'サポートに戻る' : '管理画面'}</button>}
       </div>
-      <p className="support-mode">FAQ案内 · AI、GitHub連携、自動開発は未接続</p>
+      <p className="support-mode">FAQ案内 · AI、GitHub連携、自動開発は未接続</p></div>
       {error && <p role="alert" className="error">{error}</p>}
       {message && <p role="status" className="success">{message}</p>}
       {!consoleMode && <form className="support-form" onSubmit={async event => {
@@ -135,6 +138,17 @@ export function Support({ account }: { account: Account }) {
           {Object.entries(decisions[ticket.status] ?? {}).map(([action, label]) => <button key={action} disabled={busy}
             onClick={() => void submit(`/api/support/tickets/${ticket.id}/decision`, { action })}>{label}</button>)}
         </div>}
+        {consoleMode && account.role === 'admin' && ['approved', 'development', 'qa', 'release_review',
+          'release_approved', 'release_held', 'completed'].includes(ticket.status) && <>
+          <button onClick={() => {
+            setError('');
+            void request<Handoff>(`/api/support/tickets/${ticket.id}/handoff`)
+              .then(setHandoff).catch(cause => setError(cause.message));
+          }}>ローカル開発タスクを確認</button>
+          {handoff?.ticket_id === ticket.id && <p className="support-faq">
+            開発タスク #{handoff.ticket_id} · {handoff.product} · {topics[handoff.scope as keyof typeof topics]} · {statuses[handoff.stage]}
+          </p>}
+        </>}
         <ul>{ticket.history.map((event, index) => <li key={index}>{statuses[event.status]} · {event.created}{consoleMode && event.actor && ` · ${event.actor}`}</li>)}</ul>
       </details>)}
     </section>}

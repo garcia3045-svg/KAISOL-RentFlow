@@ -6,6 +6,10 @@ Rental management automation — **fictional demonstration MVP**.
 
 Bank transaction CSV → deterministic payer matching → paid/pending/overdue/unresolved classification → delinquency phone list → owner settlement summary. No bank transfers are executed. A full production release requires controls and an accounting review.
 
+## Sales demo
+
+See the [Japanese Windows guide](docs/WINDOWS.md) and [sales walkthrough](docs/SALES_DEMO.md).
+
 ## Run backend
 
 Configure the local fictional accounts before signing in. See the [workspace setup](backend/README.md#local-authenticated-workspace).

@@ -53,7 +53,7 @@ test('registers a monthly import, reviews audit history and exports statements',
   const reviewMonth = testInfo.project.name === 'mobile' ? '2026-09' : '2026-10';
   await month.selectOption(reviewMonth);
   await expect(page.getByText('この月の取り込み履歴はありません。')).toBeVisible();
-  await expect(page.getByRole('img', { name: /月末の入金率/ })).toBeVisible();
+  await expect(page.getByRole('img', { name: /基準日の入金率/ })).toBeVisible();
   await page.getByRole('button', { name: '送金明細を開く' }).click();
   await expect(page.getByRole('link', { name: /確定済 PDF出力/ })).toHaveCount(0);
   await page.getByRole('button', { name: '青山レジデンスを確認へ回す' }).click();

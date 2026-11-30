@@ -8,13 +8,15 @@ Bank transaction CSV → deterministic payer matching → paid/pending/overdue/u
 
 ## Run backend
 
+Configure the local fictional accounts before signing in. See the [workspace setup](backend/README.md#local-authenticated-workspace).
+
 ```bash
 cd backend
 python -m pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/docs` or GET `/api/demo` for a working demo. CSV imports are restricted to fabricated demo tenant records. Sample payments are in `backend/sample_payments.csv`. To run unit tests: `cd backend && PYTHONPATH=. pytest -q`.
+Open the dashboard by starting Vite as described in [the frontend guide](frontend/README.md). The authenticated `/api/demo` route serves the original fictional fixture. CSV imports are restricted to fabricated demo tenant records. Sample payments are in `backend/sample_payments.csv`. To run unit tests: `cd backend && PYTHONPATH=. pytest -q`.
 
 ## Roadmap
 

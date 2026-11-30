@@ -2,6 +2,9 @@ import { expect, test } from '@playwright/test';
 
 test('registers a monthly import, reviews audit history and exports statements', async ({ page }, testInfo) => {
   await page.goto('/');
+  await page.getByLabel('ユーザー名').fill('demo-admin');
+  await page.getByLabel('パスワード').fill(process.env.RENTFLOW_E2E_PASSWORD!);
+  await page.getByRole('button', { name: 'ログイン' }).click();
   await expect(page.getByRole('heading', { name: '家賃管理ダッシュボード' })).toBeVisible();
   await expect(page.getByText(/300戸・オーナー30名/)).toBeVisible();
   const month = page.getByLabel('対象月');
@@ -60,13 +63,12 @@ test('registers a monthly import, reviews audit history and exports statements',
     await page.getByRole('heading', { name: 'オーナー送金予定' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
     await page.screenshot({ path: `${screenshotPath}/approvals-${testInfo.project.name}.png`, scale: 'css' });
   }
-  await page.getByLabel('操作担当（デモ）').selectOption('demo-reviewer');
   await page.getByLabel('確認待ちをすべて選択').check();
   await page.getByRole('button', { name: '選択した 2 件を一括承認' }).click();
   const first = page.getByRole('row').filter({ hasText: '青山レジデンス' });
   await expect(first.getByText('承認済み', { exact: true })).toBeVisible();
   await first.getByText('変更履歴').click();
-  await expect(first.getByText(/確認待ち → 承認済み · デモ承認担当/)).toBeVisible();
+  await expect(first.getByText(/確認待ち → 承認済み · demo-admin/)).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを確定' }).click();
   for (const [label, extension] of [['確定済 PDF出力', 'pdf'], ['確定済 Excel出力', 'xlsx']]) {
@@ -87,4 +89,58 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('対象月').selectOption(reviewMonth);
   await page.getByRole('button', { name: '滞納者一覧' }).click();
   await expect(page.getByRole('checkbox', { name: contactLabel! })).toBeChecked();
+});
+
+test('reviews a paper entry and moves a support request through CS and CEO approval', async ({ page }, testInfo) => {
+  const signIn = async (username: string, password: string) => {
+    await page.getByLabel('ユーザー名').fill(username);
+    await page.getByLabel('パスワード').fill(password);
+    await page.getByRole('button', { name: 'ログイン' }).click();
+  };
+  await page.goto('/');
+  await signIn('demo-admin', process.env.RENTFLOW_E2E_PASSWORD!);
+  await page.getByText('紙の入金記録を入力', { exact: true }).click();
+  await page.getByLabel('取引ID', { exact: true }).fill(`paper-${testInfo.project.name}`);
+  await page.getByLabel('入金額（円）').fill('250');
+  await page.getByLabel('入居者候補').fill('サトウケンタ');
+  await page.getByRole('button', { name: /佐藤/ }).click();
+  await page.getByRole('button', { name: '入力内容を確認' }).click();
+  await page.getByRole('button', { name: '修正する' }).click();
+  await page.getByLabel('入金額（円）').fill('300');
+  await page.getByRole('button', { name: '入力内容を確認' }).click();
+  await expect(page.getByText(/¥300$/)).toBeVisible();
+  await page.getByRole('button', { name: '入金を登録' }).click();
+  await expect(page.getByText('手入力の入金を登録しました。')).toBeVisible();
+
+  const description = `架空の要望 ${testInfo.project.name}`;
+  await page.getByRole('button', { name: 'サポート', exact: true }).click();
+  const portal = page.getByRole('region', { name: 'KAISOL サポート' });
+  await portal.getByLabel('問い合わせ種別').selectOption('request');
+  await portal.getByLabel('内容（架空データのみ）').fill(description);
+  await portal.getByRole('button', { name: '問い合わせを送信' }).click();
+  const opened = portal.locator('details').filter({ hasText: description });
+  await expect(opened).toHaveCount(1);
+  await expect(opened.locator('summary')).toContainText('受付済み');
+  await page.getByRole('button', { name: 'サポートを閉じる' }).click();
+  await page.getByRole('button', { name: 'ログアウト' }).click();
+
+  await signIn('demo-cs', process.env.RENTFLOW_E2E_CS_PASSWORD!);
+  await page.getByRole('button', { name: 'サポート', exact: true }).click();
+  await portal.getByRole('button', { name: '管理画面' }).click();
+  await opened.locator('summary').click();
+  await opened.getByLabel('既存機能で解決').selectOption('development');
+  await opened.getByLabel('改善提案').fill('架空の改善案');
+  await opened.getByRole('button', { name: '分析を保存' }).click();
+  await expect(opened.locator('summary')).toContainText('CEO承認待ち');
+  await page.getByRole('button', { name: 'サポートを閉じる' }).click();
+  await page.getByRole('button', { name: 'ログアウト' }).click();
+
+  await signIn('demo-admin', process.env.RENTFLOW_E2E_PASSWORD!);
+  await page.getByRole('button', { name: 'サポート', exact: true }).click();
+  await portal.getByRole('button', { name: '管理画面' }).click();
+  await expect(portal.getByRole('heading', { name: 'CEO 承認ダッシュボード' })).toBeVisible();
+  await opened.locator('summary').click();
+  await opened.getByRole('button', { name: '承認', exact: true }).click();
+  await expect(opened.locator('summary')).toContainText('開発承認済み');
+  await expect(portal.getByText(/GitHub連携、自動開発は未接続/)).toBeVisible();
 });

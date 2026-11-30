@@ -1,18 +1,20 @@
 """Local SQLite ledger for fictional data."""
 from calendar import monthrange
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import astuple
 from datetime import date
 import os
 from pathlib import Path
 import sqlite3
 
-from . import workflow
+from . import customer_success, workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
 MONTHS = ("2026-11", "2026-10", "2026-09")
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "instance" / "rentflow.sqlite3"
+organization = ContextVar("organization", default="kaisol")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS properties (
@@ -32,6 +34,9 @@ CREATE TABLE IF NOT EXISTS import_log (
     status TEXT NOT NULL, row_count INTEGER NOT NULL, detail TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+CREATE TABLE IF NOT EXISTS import_operators (
+    import_id INTEGER PRIMARY KEY REFERENCES import_log, username TEXT NOT NULL, source TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY, date TEXT NOT NULL, payer TEXT NOT NULL, amount INTEGER NOT NULL,
     import_id INTEGER REFERENCES import_log
@@ -40,9 +45,15 @@ CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(date);
 """
 
 
+def base_path():
+    return Path(os.environ.get("RENTFLOW_DATABASE", DEFAULT_PATH))
+
+
 @contextmanager
 def connect():
-    path = Path(os.environ.get("RENTFLOW_DATABASE", DEFAULT_PATH))
+    path = base_path()
+    if organization.get() != "kaisol":
+        path = path.with_name(f"{path.name}.{organization.get()}")
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=10)
     connection.row_factory = sqlite3.Row
@@ -56,7 +67,7 @@ def connect():
 
 def initialize():
     with connect() as db:
-        db.executescript(SCHEMA + workflow.SCHEMA)
+        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
             return
@@ -131,7 +142,9 @@ def read_snapshot(db, month: str) -> dict:
         "owners": db.execute("SELECT COUNT(*) FROM owners").fetchone()[0],
     }
     result["imports"] = [dict(row) for row in db.execute("""
-        SELECT * FROM import_log WHERE month = ? ORDER BY id DESC LIMIT 100
+        SELECT i.*, o.username, COALESCE(o.source, 'csv') AS source
+        FROM import_log i LEFT JOIN import_operators o ON o.import_id = i.id
+        WHERE i.month = ? ORDER BY i.id DESC LIMIT 100
     """, (month,))]
     workflow.decorate(db, result, payments)
     return result
@@ -143,7 +156,7 @@ def snapshot(month: str) -> dict:
         return read_snapshot(db, month)
 
 
-def record_import(month: str, filename: str, payments: list[Payment], error: str = "") -> tuple[str, str]:
+def record_import(month: str, filename: str, payments: list[Payment], error: str = "", *, actor=None, source="csv") -> tuple[str, str]:
     """Serialize check and write, committing the outcome even when the batch is rejected."""
     status = "rejected" if error else "accepted"
     with connect() as db:
@@ -165,6 +178,8 @@ def record_import(month: str, filename: str, payments: list[Payment], error: str
             INSERT INTO import_log (filename, month, status, row_count, detail)
             VALUES (?, ?, ?, ?, ?)
         """, (filename, month, status, len(payments), error))
+        if actor:
+            db.execute("INSERT INTO import_operators VALUES (?, ?, ?)", (event.lastrowid, actor, source))
         if status == "accepted":
             db.execute("SAVEPOINT batch")
             db.execute("INSERT INTO payments SELECT id, date, payer, amount, ? FROM incoming", (event.lastrowid,))
@@ -199,3 +214,36 @@ def record_contact(month, unit_id, actor, contacted):
                 VALUES (?, ?, ?, ?)
             """, (month, unit_id, contacted, actor))
         return read_snapshot(db, month)
+
+
+def candidate_units(month, query):
+    from .core import normalize_name
+    term = normalize_name(query)
+    if not term:
+        return []
+    with connect() as db:
+        matches = db.execute("""
+            SELECT u.id, u.name, u.alias, u.room, p.name AS property
+            FROM receivables r JOIN units u ON u.id = r.unit_id
+            JOIN properties p ON p.id = u.property_id WHERE r.month = ?
+            ORDER BY p.name, u.room
+        """, (month,))
+        return [dict(row) for row in matches if any(
+            term in normalize_name(row[key]) for key in ("name", "alias", "room", "property")
+        )][:15]
+
+
+def paper_payment(month, unit, reference, date_value, amount):
+    from .core import normalize_name
+    with connect() as db:
+        rows = db.execute("""
+            SELECT u.id, u.name, u.alias FROM units u
+            JOIN receivables r ON r.unit_id = u.id WHERE r.month = ?
+        """, (month,)).fetchall()
+    selected = next((row for row in rows if row["id"] == unit), None)
+    if selected is None:
+        raise ValueError("この月の契約を選択してください。")
+    alias = normalize_name(selected["alias"])
+    if sum(alias in {normalize_name(row["name"]), normalize_name(row["alias"])} for row in rows) != 1:
+        raise ValueError("この契約を一意に照合できません。")
+    return Payment(reference, date_value, selected["alias"], amount)

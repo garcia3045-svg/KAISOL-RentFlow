@@ -8,7 +8,10 @@
 - [x] Add an approval workflow for illustrative owner statements.
 - [x] Polish premium dashboard, empty/error states, mobile layout and accessibility.
 - [x] Add configurable CSV mappings.
-- [ ] Add manual paper-entry workflow.
-- [ ] Add authentication, organization isolation and authorization before real data.
+- [x] Add manual paper-entry workflow with review, matching and audit.
+- [x] Add demo account authentication, organization isolation and role enforcement.
+- [x] Add product-keyed support, CEO approvals and local development handoff.
+- [ ] Harden for production identity, credential lifecycle, organization administration and security review.
+- [ ] Connect additional product catalogs and approved GitHub/QA/notification adapters.
 - [ ] Evaluate image extraction and email integrations only after explicit approval of cost and privacy.
 Each task requires tests and a reviewable PR. No automatic bank transfers or deployment.

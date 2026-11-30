@@ -1,4 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { defineConfig, devices } from '@playwright/test';
+
+// Ephemeral credentials for the isolated browser-test database.
+process.env.RENTFLOW_E2E_PASSWORD ??= randomBytes(24).toString('base64url');
+process.env.RENTFLOW_E2E_CS_PASSWORD ??= randomBytes(24).toString('base64url');
 
 export default defineConfig({
   testDir: './tests',
@@ -14,6 +19,13 @@ export default defineConfig({
     {
       command: 'bash ../frontend/tests/start-api.sh',
       cwd: '../backend',
+      env: {
+        RENTFLOW_DEMO_PASSWORDS: JSON.stringify({
+          'demo-admin': process.env.RENTFLOW_E2E_PASSWORD,
+          'demo-cs': process.env.RENTFLOW_E2E_CS_PASSWORD,
+        }),
+        RENTFLOW_INSECURE_LOCAL: '1',
+      },
       gracefulShutdown: { signal: 'SIGTERM', timeout: 5000 },
       url: 'http://127.0.0.1:8001/api/health',
       reuseExistingServer: false,

@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from . import collect, customer_success, owner_documents, review, sales, workflow
+from . import collect, customer_success, legal, owner_documents, review, sales, workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
@@ -68,7 +68,7 @@ def connect():
 
 def initialize():
     with connect() as db:
-        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA + review.SCHEMA + owner_documents.SCHEMA + collect.SCHEMA)
+        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA + review.SCHEMA + owner_documents.SCHEMA + collect.SCHEMA + legal.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         db.execute("""
             INSERT INTO payment_sequence (payment_id)
@@ -80,6 +80,7 @@ def initialize():
         seed_months(db)
         if sales.demo_date():
             collect.seed(db)
+            legal.seed(db, organization.get())
         legacy_months = [row[0] for row in db.execute("""
             SELECT DISTINCT month FROM statement_workflow
             WHERE status='finalized' AND json_extract(frozen, '$.owner_id') IS NULL

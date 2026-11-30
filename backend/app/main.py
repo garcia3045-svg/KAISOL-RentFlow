@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .spreadsheet import csv_cell
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import auth, bank_import, collect_api, customer_success as cs, exports, owner_documents as documents, owner_output, sales, storage, workflow
+from . import auth, bank_import, collect_api, customer_success as cs, exchange, exports, legal_api, owner_documents as documents, owner_output, sales, storage, workflow
 from datetime import date
 import csv
 import os
@@ -641,7 +641,17 @@ def download_owner_batch(
     })
 
 
+@app.get("/api/exchange/{dataset}.{extension}", dependencies=[Depends(admin_account)])
+def canonical_exchange(dataset: Literal["properties", "units", "owners", "receivables"],
+                       extension: Literal["csv", "xlsx"]):
+    with storage.connect() as db:
+        data = exchange.export(db, dataset, extension)
+    media = "text/csv; charset=utf-8" if extension == "csv" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="rentflow-{dataset}.{extension}"'})
+
+
 app.include_router(collect_api.routes(ledger_reader, ledger_writer, admin_account))
+app.include_router(legal_api.routes(ledger_reader, ledger_writer, admin_account))
 
 if static_dir := os.environ.get("RENTFLOW_STATIC_DIR"):
     from fastapi.staticfiles import StaticFiles

@@ -33,6 +33,33 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   expect(support!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height);
   const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
   if (images) await page.screenshot({ path: `${images}/operations-${info.project.name}.png`, scale: 'css' });
+  const currentMonth = today.slice(0, 7);
+  const collectMonth = await monthSelect.locator('option').nth(info.project.name === 'desktop' ? 1 : 2).getAttribute('value');
+  await monthSelect.selectOption(collectMonth!);
+  await page.getByRole('button', { name: '滞納・督促管理', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'RentFlow Collect' })).toBeVisible();
+  await page.getByRole('searchbox', { name: '督促対象を検索' }).fill('佐藤');
+  const collectRow = page.getByRole('row').filter({ hasText: '佐藤' });
+  await collectRow.getByRole('button', { name: 'SMSプレビュー', exact: true }).click();
+  const mock = page.getByRole('region', { name: 'SMS模擬送信プレビュー' });
+  await expect(mock.getByText(/想定.*通/)).toBeVisible();
+  if (info.project.name === 'desktop') {
+    await mock.getByRole('button', { name: '確認して模擬送信' }).click();
+    await expect(page.getByText(/模擬処理 1件/)).toBeVisible();
+  } else {
+    await mock.getByRole('button', { name: 'プレビューを閉じる' }).click();
+  }
+  await page.getByRole('button', { name: '契約・法務', exact: true }).click();
+  await page.getByLabel('契約案件').selectOption({ index: 1 });
+  await expect(page.getByRole('textbox', { name: '書類本文' })).toHaveValue(/28000000/);
+  await page.getByRole('button', { name: '差分比較', exact: true }).click();
+  await page.getByLabel('修正前').selectOption({ label: '版 1' });
+  await page.getByLabel('修正後').selectOption({ label: '版 2' });
+  await page.getByRole('button', { name: '差分を比較', exact: true }).click();
+  await expect(page.locator('.diff-replace')).toContainText('27500000');
+  await expect(page.locator('.diff-replace')).toContainText('28000000');
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
+  await monthSelect.selectOption(currentMonth);
   if (info.project.name === 'tablet') {
     await monthSelect.selectOption(await monthSelect.locator('option').nth(1).getAttribute('value') as string);
     await page.getByRole('button', { name: 'オーナー送金', exact: true }).click();
@@ -107,7 +134,8 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await logout(page);
   await login(page, 'reviewer');
   await monthSelect.selectOption(month);
-  await page.getByRole('button', { name: /^承認待ち/ }).click();
+  await page.getByRole('button', { name: 'オーナー送金', exact: true }).click();
+  await page.getByLabel('明細の状態').selectOption('pending');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを承認' }).click();
   await expect(page.getByRole('status')).toContainText('明細を更新');

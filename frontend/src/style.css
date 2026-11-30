@@ -271,3 +271,16 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
 .collect-editor summary{cursor:pointer;color:#17495a;font-weight:650}
 .collect-workspace .tablewrap p{max-width:38ch;white-space:normal}
 @media(max-width:800px){.workbench nav{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.legal-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;align-items:start}
+.legal-top{margin:9px 0}
+.legal-top label,.legal-text,.legal-reason{display:grid;gap:4px}
+.legal-workspace :is(select,input:not([type=checkbox]),textarea){max-width:100%;font:inherit;padding:6px 8px;border:1px solid #c9dce5;border-radius:6px;background:white;color:#142b40}
+.legal-text textarea{width:100%;overflow:auto;resize:vertical}
+.legal-issue{padding:9px 0;border-bottom:1px solid #dce8ee;overflow-wrap:anywhere}
+.legal-issue p{margin:5px 0}
+.legal-diff{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:5px;font-size:12px;scroll-margin:15px}
+.legal-diff>div{white-space:pre-wrap;overflow-wrap:anywhere;padding:5px;background:white;border:1px solid #e0e9ed}
+.diff-delete .diff-before,.diff-replace .diff-before{background:#ffe9ed;color:#721f35;border-color:#e6b5be}
+.diff-insert .diff-after,.diff-replace .diff-after{background:#dff5eb;color:#105342;border-color:#afd9c9}
+@media(max-width:1050px){.legal-grid{grid-template-columns:1fr}}
+@media(max-width:800px){.workbench nav,.workbench:has([title="管理会社設定"]) nav{grid-template-columns:repeat(5,minmax(0,1fr))}.workbench nav button{white-space:normal}}

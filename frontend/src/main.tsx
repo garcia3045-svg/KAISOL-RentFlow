@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { Legal } from './Legal';
 import { Collect } from './Collect';
 import { BankImport } from './BankImport';
 import { BrandMark, Icon } from './Icons';
@@ -38,10 +39,12 @@ type Result = {
 };
 
 const tabs = {
+  home: ['ホーム', '業務メニュー'],
   ledger: ['入金管理', '入金一覧'],
   late: ['滞納者一覧', '滞納者・電話対応'],
   collect: ['滞納・督促管理', 'RentFlow Collect'],
   owner: ['オーナー送金', 'オーナー送金予定'],
+  legal: ['契約・法務', 'RentFlow Legal'],
   unknown: ['照合要確認', '照合要確認'],
   imports: ['取り込み履歴', 'CSV取り込み履歴'],
   settings: ['管理会社設定', '明細書・収支設定'],
@@ -483,7 +486,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
       <nav id="workspace-nav" aria-label="賃貸管理">
         {(Object.keys(tabs) as Tab[]).filter(id => id !== 'settings' || account.role === 'admin').map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
           aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} disabled={busy} onClick={() => go(id)}>
-          <Icon name={id === 'settings' ? 'menu' : id === 'collect' ? 'phone' : id} /><span>{tabs[id][0]}</span>
+          <Icon name={id === 'settings' || id === 'home' ? 'menu' : id === 'collect' ? 'phone' : id === 'legal' ? 'ledger' : id} /><span>{tabs[id][0]}</span>
         </button>)}
       </nav>
       <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
@@ -493,12 +496,12 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
         <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>{tab === 'ledger' ? '家賃管理ダッシュボード' : tabs[tab][0]}</h1>
           {data && <p>{tab === 'ledger' && `${data.portfolio.units}戸・オーナー${data.portfolio.owners}名　|　`}基準日 {data.as_of}</p>}
         </div>
-        <div className="actions header-controls"><label className="month-control">対象月
+        <div className="actions header-controls">{tab !== 'legal' && <label className="month-control">対象月
           <select disabled={busy || !data} value={data?.month ?? ''} onChange={event => selectMonth(event.target.value)}>
             {!data && <option value="">—</option>}
             {months.map(month => <option key={month} value={month}>{month.replace('-', '年')}月</option>)}
           </select>
-        </label>
+        </label>}
         <div><p>{account.organization} · {roles[account.role]}</p>
           <button disabled={busy} onClick={() => { if (mayLeave()) signOut(); }}>ログアウト</button>
         </div></div>
@@ -519,6 +522,13 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
         <section className="panel work-panel">
           {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
+          {tab === 'home' && <section>
+            <h2 data-work-heading tabIndex={-1}>業務メニュー</h2>
+            <div className="task-grid">{(['ledger', 'collect', 'owner', 'legal'] as const).map(id =>
+              <button className="task-card" key={id} onClick={() => go(id, false, true)}><strong>{tabs[id][0]}</strong><Icon name="arrow" /></button>)}
+            </div><p>問い合わせは右下のカスタマーサポートから確認できます。</p>
+          </section>}
+          {tab === 'legal' && <Legal account={account} onDirty={setDirty} />}
           {tab === 'collect' && <Collect key={data.month} month={data.month} role={account.role} onDirty={setDirty} />}
           {tab === 'owner' && <div className="actions owner-tabs" aria-label="送金明細の出力区分">
             {([['internal', '社内管理用一覧'], ['document', 'オーナー向け明細書']] as const).map(([id, label]) =>
@@ -536,6 +546,14 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
             pending={data.review_pending} excluded={data.excluded_amount} busy={busy} writable={canWrite} onDirty={setDirty}
             submit={values => mutate('/payment-review', values, '照合結果を保存しました。')} />}
           {tab === 'imports' && <ImportHistory entries={data.imports} />}
+          {tab === 'settings' && account.role === 'admin' && <details className="collect-editor">
+            <summary>外部システム連携用の標準ファイル</summary>
+            <p>RentFlowの標準列で出力します。外部APIや専用形式との連携は未接続です。</p>
+            <div className="actions">{([['properties', '物件'], ['units', '入居者・部屋'], ['owners', 'オーナー'], ['receivables', '月次請求']] as const)
+              .flatMap(([id, label]) => ['csv', 'xlsx'].map(format =>
+                <a className="button" key={id + format} href={`/api/exchange/${id}.${format}`}>{label} {format === 'csv' ? 'CSV' : 'Excel'}</a>))}
+            </div>
+          </details>}
           {tab === 'settings' && account.role === 'admin' && <DocumentSettings key={data.month}
             month={data.month} targets={data.statements} onDirty={setDirty}
             submitRule={rule => mutate('/document-rules', rule, '収支・管理手数料を更新しました。')} />}

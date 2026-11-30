@@ -61,7 +61,7 @@ def parse_payments_csv(content: bytes) -> list[Payment]:
             payer = (row["payer"] or "").strip()
             amount_text = (row["amount"] or "").replace(",", "").strip()
             date_value = (row["date"] or "").strip()
-            date.fromisoformat(date_value)
+            date_value = date.fromisoformat(date_value).isoformat()
             if not pid or not payer or not re.fullmatch(r"[0-9]+", amount_text):
                 raise ValueError("Missing or invalid payment field")
             amount = int(amount_text)

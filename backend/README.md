@@ -1,20 +1,36 @@
 # Demo backend
 
+From the repository root:
+
 ```bash
-cd backend
-python -m pip install -r requirements.txt
-python -m pip install python-multipart
-uvicorn app.main:app --reload
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.txt
+(cd backend && ../.venv/bin/python -m uvicorn app.main:app --reload)
+(cd backend && PYTHONPATH=. ../.venv/bin/python -m pytest -q)
 ```
 
-Run tests with `PYTHONPATH=. pytest -q` from `backend/`.
+The server initializes `backend/instance/rentflow.sqlite3` at startup. Set
+`RENTFLOW_DATABASE` to an absolute pathname to use a separate SQLite file.
+A fresh file includes 300 fictional rental units and 30 fictional owners with
+receivables and payments for September through November 2026.
 
-API: `GET /api/demo`, `GET /api/demo/delinquents.csv`, `POST /api/reconcile-csv` (multipart CSV with columns `id,date,payer,amount`). All tenant and owner records are fabricated and held in memory. The uploaded CSV is not stored.
+- `GET /api/months` lists available reporting months.
+- `GET /api/months/{month}` returns the end-of-month ledger, statements and the
+  latest 100 import events for that month. All events remain in SQLite.
+- `POST /api/months/{month}/imports` registers a UTF-8 or CP932 CSV as a single
+  transaction. Required columns are `id,date,payer,amount`. Use a stable bank
+  transaction ID per fictional payment. Every row must belong to the selected
+  month. A duplicate ID or validation error prevents the entire batch from being
+  registered. Successful, duplicate and rejected attempts are recorded with
+  timestamps, filenames and outcomes. The original file is discarded.
+- `GET /api/months/{month}/statements.pdf` and `.../statements.xlsx` download
+  the same illustrative owner statement shown in the dashboard. PDF viewers
+  need Japanese CID font support to display the Japanese text.
 
-**Limitations:** Prototype only. Uploaded files are matched against demo tenants, there is no authentication, persistent database, accounting approval, production tenancy isolation, or transfer execution. Do not upload real bank or tenant data.
+The original read-only fixtures remain available from `GET /api/demo`,
+`GET /api/demo/delinquents.csv`, and `POST /api/reconcile-csv`.
+Only applied rent enters the illustrative statement and fee calculation.
+Overpayment stays unapplied, and ambiguous or unknown payers go to review.
 
-The demo assigns uniquely matched payments to the calendar month of the
-tenant's due date. Payments after the reporting date, payments outside the
-tenant's month, and ambiguous or unknown names appear in the review queue.
-Amounts above the rent due appear separately as unapplied amounts. Only applied
-rent enters the illustrative owner statement and fee calculation.
+Use fabricated data only. The local demo has no authentication, operator
+identity, organization isolation, approval controls, or transfer execution.

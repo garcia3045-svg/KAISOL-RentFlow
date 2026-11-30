@@ -2,8 +2,10 @@
 - [x] Verify current frontend build and backend tests; fix failures.
 - [x] Add API integration tests and browser smoke tests using synthetic data.
 - [x] Correct period allocation, future-dated payments, overpayment handling and ambiguous matching; test reconciliation invariants.
-- [ ] Add local persistent database and import audit trail; synthetic data only.
-- [ ] Add owner statement PDF and Excel export, delinquency list export and approval preview.
+- [x] Add local persistent database and import audit trail; synthetic data only.
+- [x] Seed 300 fictional units and 30 owners, with monthly ledgers and duplicate import checks.
+- [x] Add owner statement PDF and Excel export and delinquency list export.
+- [ ] Add an approval workflow for illustrative owner statements.
 - [ ] Polish premium dashboard, empty/error states, mobile layout and accessibility.
 - [ ] Add configurable CSV mappings and manual paper-entry workflow.
 - [ ] Add authentication, organization isolation and authorization before real data.

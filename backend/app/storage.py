@@ -1,0 +1,164 @@
+"""Local SQLite ledger for fictional data."""
+from calendar import monthrange
+from contextlib import contextmanager
+from dataclasses import astuple
+from datetime import date
+import os
+from pathlib import Path
+import sqlite3
+
+from .core import Payment, Property, Tenant, reconcile
+from .demo import PAYMENTS, PROPERTIES, TENANTS
+
+MONTHS = ("2026-11", "2026-10", "2026-09")
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "instance" / "rentflow.sqlite3"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS properties (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES owners,
+    fee_rate INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS units (
+    id TEXT PRIMARY KEY, property_id TEXT NOT NULL REFERENCES properties,
+    room TEXT NOT NULL, name TEXT NOT NULL, alias TEXT NOT NULL, phone TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS receivables (
+    month TEXT NOT NULL, unit_id TEXT NOT NULL REFERENCES units,
+    amount INTEGER NOT NULL, due_date TEXT NOT NULL, PRIMARY KEY (month, unit_id)
+);
+CREATE TABLE IF NOT EXISTS import_log (
+    id INTEGER PRIMARY KEY, filename TEXT NOT NULL, month TEXT NOT NULL,
+    status TEXT NOT NULL, row_count INTEGER NOT NULL, detail TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+CREATE TABLE IF NOT EXISTS payments (
+    id TEXT PRIMARY KEY, date TEXT NOT NULL, payer TEXT NOT NULL, amount INTEGER NOT NULL,
+    import_id INTEGER REFERENCES import_log
+);
+CREATE INDEX IF NOT EXISTS payments_date_idx ON payments(date);
+"""
+
+
+@contextmanager
+def connect():
+    path = Path(os.environ.get("RENTFLOW_DATABASE", DEFAULT_PATH))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def initialize():
+    with connect() as db:
+        db.executescript(SCHEMA)
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
+            return
+
+        properties = [*PROPERTIES, *(
+            Property(f"D{i:02}", f"デモレジデンス {i:02}", f"架空オーナー {i:02}", 500)
+            for i in range(3, 31)
+        )]
+        units = list(TENANTS)
+        for index in range(6, 301):
+            prop = properties[(index - 6) % len(properties)]
+            units.append(Tenant(
+                f"d{index:03}", prop.id, prop.name, str(100 + index),
+                f"架空契約者 {index:03}", 60_000 + (index % 40) * 1_000,
+                "2026-11-28", (f"デモ{index:03}",),
+            ))
+        db.executemany("INSERT INTO owners VALUES (?, ?)", ((p.id, p.owner) for p in properties))
+        db.executemany("INSERT INTO properties VALUES (?, ?, ?, ?)", (
+            (p.id, p.name, p.id, p.fee_rate_basis_points) for p in properties
+        ))
+        db.executemany("INSERT INTO units VALUES (?, ?, ?, ?, ?, ?)", (
+            (t.id, t.property_id, t.room, t.name, t.aliases[0], t.phone) for t in units
+        ))
+        db.executemany("INSERT INTO receivables VALUES (?, ?, ?, ?)", (
+            (month, t.id, t.expected, f"{month}-28") for month in MONTHS for t in units
+        ))
+
+        seed = list(PAYMENTS)
+        for month_index, month in enumerate(MONTHS):
+            for index, tenant in enumerate(units, start=1):
+                if month_index == 0 and index <= len(TENANTS):
+                    continue
+                if (index + month_index) % 11 != 0:
+                    seed.append(Payment(
+                        f"seed-{month}-{index}", f"{month}-25", tenant.aliases[0],
+                        tenant.expected - 15_000 if index % 9 == 0 else tenant.expected,
+                    ))
+        db.executemany("INSERT INTO payments VALUES (?, ?, ?, ?, NULL)", map(astuple, seed))
+
+
+def snapshot(month: str) -> dict:
+    year, number = map(int, month.split("-"))
+    end = date(year, number, monthrange(year, number)[1]).isoformat()
+    start = f"{month}-01"
+    with connect() as db:
+        db.execute("BEGIN")
+        properties = [
+            Property(row["id"], row["name"], row["owner_name"], row["fee_rate"])
+            for row in db.execute("""
+                SELECT p.*, o.name AS owner_name FROM properties p JOIN owners o ON p.owner_id = o.id
+                ORDER BY p.id
+            """)
+        ]
+        tenants = [
+            Tenant(row["id"], row["property_id"], row["property_name"], row["room"],
+                   row["name"], row["amount"], row["due_date"], (row["alias"],), row["phone"])
+            for row in db.execute("""
+                SELECT u.*, r.amount, r.due_date, p.name AS property_name
+                FROM receivables r JOIN units u ON r.unit_id = u.id
+                JOIN properties p ON u.property_id = p.id WHERE r.month = ?
+                ORDER BY u.property_id, u.room
+            """, (month,))
+        ]
+        payments = [
+            Payment(*row) for row in db.execute("""
+                SELECT id, date, payer, amount FROM payments
+                WHERE date BETWEEN ? AND ? ORDER BY date, id
+            """, (start, end))
+        ]
+        result = reconcile(tenants, payments, properties, end)
+        result["month"] = month
+        result["portfolio"] = {
+            "units": len(tenants),
+            "owners": db.execute("SELECT COUNT(*) FROM owners").fetchone()[0],
+        }
+        result["imports"] = [dict(row) for row in db.execute("""
+            SELECT * FROM import_log WHERE month = ? ORDER BY id DESC LIMIT 100
+        """, (month,))]
+    return result
+
+
+def record_import(month: str, filename: str, payments: list[Payment], error: str = "") -> tuple[str, str]:
+    """Serialize check and write, committing the outcome even when the batch is rejected."""
+    status = "rejected" if error else "accepted"
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not error:
+            # Temporary staging avoids the SQLite host-parameter limit for large batches.
+            db.execute("CREATE TEMP TABLE incoming (id TEXT PRIMARY KEY, date TEXT, payer TEXT, amount INTEGER)")
+            db.executemany("INSERT INTO incoming VALUES (?, ?, ?, ?)", map(astuple, payments))
+            overlap, conflicts = db.execute("""
+                SELECT COUNT(*), COUNT(CASE WHEN p.date != i.date OR p.payer != i.payer
+                                            OR p.amount != i.amount THEN 1 END)
+                FROM incoming i JOIN payments p USING (id)
+            """).fetchone()
+            if overlap:
+                status = "duplicate" if overlap == len(payments) and not conflicts else "rejected"
+                error = ("登録済みの取引です。" if status == "duplicate"
+                         else "登録済みの取引IDが含まれています。CSV全体の登録を取り消しました。")
+        event = db.execute("""
+            INSERT INTO import_log (filename, month, status, row_count, detail)
+            VALUES (?, ?, ?, ?, ?)
+        """, (filename, month, status, len(payments), error))
+        if status == "accepted":
+            db.execute("INSERT INTO payments SELECT id, date, payer, amount, ? FROM incoming", (event.lastrowid,))
+    return status, error

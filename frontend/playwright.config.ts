@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 
 // Ephemeral credentials for the isolated browser-test database.
 process.env.RENTFLOW_E2E_PASSWORD ??= randomBytes(24).toString('base64url');
+process.env.RENTFLOW_E2E_OTHER_PASSWORD ??= randomBytes(24).toString('base64url');
 process.env.RENTFLOW_E2E_CS_PASSWORD ??= randomBytes(24).toString('base64url');
 
 export default defineConfig({
@@ -23,6 +24,7 @@ export default defineConfig({
       env: {
         RENTFLOW_DEMO_PASSWORDS: JSON.stringify({
           'demo-admin': process.env.RENTFLOW_E2E_PASSWORD,
+          'demo-other': process.env.RENTFLOW_E2E_OTHER_PASSWORD,
           'demo-cs': process.env.RENTFLOW_E2E_CS_PASSWORD,
         }),
         RENTFLOW_INSECURE_LOCAL: '1',

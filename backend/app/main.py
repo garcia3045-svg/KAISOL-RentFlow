@@ -10,7 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .spreadsheet import csv_cell
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import auth, customer_success as cs, exports, sales, storage, workflow
+from . import auth, bank_import, customer_success as cs, exports, sales, storage, workflow
 from datetime import date
 import csv
 import os
@@ -170,32 +170,48 @@ def monthly_ledger(month: str):
     return storage.snapshot(month)
 
 
-@app.post("/api/months/{month}/imports")
-async def import_month(
-    month: str, file: UploadFile = File(...), column_names: list[str] | None = Form(None),
-    account=Depends(ledger_writer),
-):
-    check_month(month)
+async def read_bank_file(month, file, column_names):
     filename = (file.filename or "").replace("\\", "/").split("/")[-1][:200]
     payments = []
     error = ""
     try:
-        if not filename.lower().endswith(".csv"):
-            raise ValueError("CSVファイルを選択してください。")
-        headers = CSV_COLUMNS if column_names is None else tuple(name.strip() for name in column_names)
-        if any(not name or len(name) > 100 for name in headers):
+        headers = None if column_names is None else tuple(name.strip() for name in column_names)
+        if headers is not None and any(not name or len(name) > 100 for name in headers):
             raise ValueError("列名は1〜100文字で指定してください。")
-        payments = parse_payments_csv(await file.read(2_000_001), headers)
+        raw = await file.read(2_000_001)
+        payments = await run_in_threadpool(bank_import.read, filename, raw, headers)
         if not payments:
-            raise ValueError("CSVに取引がありません。")
+            raise ValueError("明細に取引がありません。")
         if any(payment.date[:7] != month for payment in payments):
-            raise ValueError("対象月以外の取引を含んでいます。対象月ごとにCSVを分けてください。")
+            raise ValueError("対象月以外の取引を含んでいます。対象月ごとにファイルを分けてください。")
     except csv.Error:
         error = "CSVの構造または項目の長さが無効です。"
     except ValueError as exc:
         error = str(exc)
+    return filename, payments, error
 
-    status, detail = await run_in_threadpool(storage.record_import, month, filename, payments, error, actor=account["username"])
+
+@app.post("/api/months/{month}/import-preview", dependencies=[Depends(ledger_writer)])
+async def preview_month(month: str, file: UploadFile = File(...), column_names: list[str] | None = Form(None)):
+    check_month(month)
+    filename, payments, error = await read_bank_file(month, file, column_names)
+    if error:
+        raise HTTPException(400, error)
+    return await run_in_threadpool(storage.preview_import, month, filename, payments)
+
+
+@app.post("/api/months/{month}/imports")
+async def import_month(
+    month: str, file: UploadFile = File(...), column_names: list[str] | None = Form(None),
+    preview_token: str | None = Form(None, max_length=64),
+    account=Depends(ledger_writer),
+):
+    check_month(month)
+    filename, payments, error = await read_bank_file(month, file, column_names)
+    status, detail = await run_in_threadpool(
+        storage.record_import, month, filename, payments, error, actor=account["username"],
+        source="xlsx" if filename.lower().endswith(".xlsx") else "csv", preview_token=preview_token,
+    )
     if status != "accepted":
         raise HTTPException(400 if error else 409, detail)
     return await run_in_threadpool(storage.snapshot, month)

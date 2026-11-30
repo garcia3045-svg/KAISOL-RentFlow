@@ -57,3 +57,32 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
   .approval-table td[data-title]::before{content:attr(data-title);display:block;color:var(--muted);font-size:10px;margin-bottom:4px}
   .approval-table tbody td:last-child{grid-column:1/-1}
 }
+.login-shell{max-width:470px;min-height:100vh;display:grid;align-items:center}
+.login-panel{padding:32px;box-shadow:0 18px 48px #1730441a}
+.login-wordmark{font-size:26px;font-weight:750;color:#142b40;margin:0 0 24px}
+.login-wordmark span{color:var(--accent)}
+.login-panel h1{font-size:23px}
+.login-form,.paper-fields,.support-form{display:grid;gap:12px}
+.login-form label,.paper-fields label,.support-form label{display:grid;gap:5px;font-weight:600}
+.login-form input,.paper-fields input,.support-form input,.support-form select,.support-form textarea{width:100%;min-width:0;min-height:42px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;font:inherit;background:white;color:var(--ink)}
+.paper-panel{margin-bottom:18px}
+.paper-panel summary{font-weight:700;cursor:pointer}
+.paper-fields{grid-template-columns:repeat(auto-fit,minmax(135px,1fr));margin:14px 0}
+.paper-panel form>.primary{margin-top:12px}
+.support-launch{position:fixed;z-index:12;right:20px;bottom:18px;box-shadow:0 6px 22px #0a3f3a40}
+.support-window{position:fixed;z-index:11;right:20px;bottom:74px;width:min(430px,calc(100vw - 40px));max-height:78dvh;overflow:auto;padding:20px;background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 14px 56px #142b4040}
+.support-console{width:min(800px,calc(100vw - 40px))}
+.support-heading,.support-kpis{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.support-mode{color:var(--muted);font-size:12px}
+.support-form{grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
+.support-wide{grid-column:1/-1}
+.support-faq{padding:10px;background:#e5f5ee;border-radius:8px;color:#175449}
+.support-ticket{padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.support-ticket summary{cursor:pointer;font-weight:650}
+.support-kpis>div{flex:1;padding:12px;background:#142b40;color:white;border-radius:8px}
+.support-kpis strong{display:block;font-size:20px;margin-top:6px}
+@media(max-width:480px){.support-window{right:12px;width:calc(100vw - 24px);padding:14px}.support-launch{right:12px}.support-kpis>div{font-size:11px;padding:8px}}
+@media(max-width:800px){
+  .workspace-content{height:calc(100dvh - 68px);overflow:auto;overscroll-behavior:contain}
+  .support-launch{bottom:12px}
+}

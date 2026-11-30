@@ -1,19 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
-import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from app.main import app
 from app import storage
-
-
-@pytest.fixture
-def client(monkeypatch, tmp_path):
-    monkeypatch.setenv("RENTFLOW_DATABASE", str(tmp_path / "ledger.sqlite3"))
-    with TestClient(app) as test_client:
-        yield test_client
 
 
 def upload(client, rows, month="2026-11", name="synthetic.csv"):
@@ -48,7 +40,7 @@ def test_storage_survives_reinitializing_and_re_import_is_audited(client):
     repeated = upload(client, "new,20261130,タカハシミサキ,76000", name="renamed.csv")
     assert repeated.status_code == 409
     storage.initialize()
-    with TestClient(app) as restarted:
+    with TestClient(app, base_url="https://testserver", cookies=client.cookies) as restarted:
         saved = restarted.get(path).json()
     assert saved["summary"] == current["summary"]
     assert [item["status"] for item in saved["imports"]] == ["duplicate", "accepted"]
@@ -131,10 +123,10 @@ def test_individual_and_atomic_batch_approval(client):
     assert [row["status"] for row in approved["statements"][:3]] == ["approved", "approved", "draft"]
     history = approved["statements"][0]["history"]
     assert [(event["previous_status"], event["status"], event["actor"]) for event in history] == [
-        ("pending", "approved", "demo-reviewer"), ("draft", "pending", "demo-accounting"),
+        ("pending", "approved", "demo-admin"), ("draft", "pending", "demo-admin"),
     ]
     assert all(event["created_at"].endswith("Z") for event in history)
-    assert change(client, "finalize", "A", actor="someone").status_code == 422
+    assert change(client, "finalize", "A").status_code == 200
 
 
 def test_import_resets_approval_for_affected_property_and_rejects_stale_revision(client):
@@ -179,11 +171,11 @@ def test_phone_history_persists_and_is_month_specific(client):
     for contacted in (True, True, False):
         response = client.post(path + "/contacts/t3", json={"actor": "demo-accounting", "contacted": contacted})
         assert response.status_code == 200
-    with TestClient(app) as restarted:
+    with TestClient(app, base_url="https://testserver", cookies=client.cookies) as restarted:
         history = restarted.get(path).json()["contacts"]["t3"]
         assert restarted.get("/api/months/2026-10").json()["contacts"] == {}
     assert [event["contacted"] for event in history] == [0, 1]
-    assert all(event["actor"] == "demo-accounting" and event["created_at"].endswith("Z") for event in history)
+    assert all(event["actor"] == "demo-admin" and event["created_at"].endswith("Z") for event in history)
     assert client.post(path + "/contacts/t1", json={"actor": "demo-accounting", "contacted": True}).status_code == 409
 
 

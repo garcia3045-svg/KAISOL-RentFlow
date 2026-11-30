@@ -4,34 +4,120 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import exports, storage, workflow
+from . import auth, customer_success as cs, exports, storage, workflow
+from datetime import date
 import csv
+import os
 import io
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await run_in_threadpool(storage.initialize)
+    await run_in_threadpool(auth.initialize)
+    for organization in {value[0] for value in auth.ACCOUNTS.values()}:
+        context = storage.organization.set(organization)
+        try:
+            await run_in_threadpool(storage.initialize)
+        finally:
+            storage.organization.reset(context)
     yield
 
 
 app = FastAPI(title="KAISOL RentFlow Demo API", version="0.2.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-                   allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    return JSONResponse({"detail": "入力内容を確認してください。"}, status_code=422)
+
+
+@app.middleware("http")
+async def workspace(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/"):
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("X-RentFlow-Request") != "1":
+            return JSONResponse({"detail": "この操作はアプリから実行してください。"}, 403)
+        if path not in {"/api/auth/login", "/api/health"}:
+            account = await run_in_threadpool(auth.session, request.cookies.get(auth.COOKIE))
+            if account is None:
+                return JSONResponse({"detail": "ログインしてください。"}, 401)
+            request.state.account = account
+            token = storage.organization.set(account["organization"])
+            try:
+                response = await call_next(request)
+                route = getattr(request.scope.get("route"), "path", None)
+                if (request.method != "GET" or response.status_code == 403
+                        or path.endswith((".pdf", ".xlsx", ".csv"))):
+                    await run_in_threadpool(auth.activity, account["username"], account["organization"],
+                                            f"{request.method} {route or 'unknown'}", response.status_code)
+            finally:
+                storage.organization.reset(token)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+    return await call_next(request)
+
+
+def roles(*allowed):
+    def check(request: Request):
+        account = request.state.account
+        if account["role"] not in allowed:
+            raise HTTPException(403, "この操作を行う権限がありません。")
+        return account
+    return check
+
+
+ledger_reader = roles("admin", "accountant", "approver", "viewer")
+ledger_writer = roles("admin", "accountant")
+any_account = roles("admin", "accountant", "approver", "viewer", "support")
+admin_account = roles("admin")
+
+
+class Credentials(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@app.post("/api/auth/login")
+def login(body: Credentials, request: Request, response: Response):
+    status, account, token = auth.login(body.username.strip().lower(), body.password)
+    if status != 200:
+        raise HTTPException(status, "しばらく待って再試行してください。" if status == 429
+                            else "ユーザー名またはパスワードが正しくありません。")
+    auth.revoke(request.cookies.get(auth.COOKIE))
+    response.set_cookie(auth.COOKIE, token, max_age=auth.SESSION_SECONDS, httponly=True, samesite="strict",
+                        secure=os.environ.get("RENTFLOW_INSECURE_LOCAL") != "1")
+    response.headers["Cache-Control"] = "no-store"
+    return account
+
+
+@app.get("/api/auth/me")
+def me(account=Depends(any_account)):
+    return account
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    auth.revoke(request.cookies.get(auth.COOKIE))
+    response.delete_cookie(auth.COOKIE)
+    return {"logged_out": True}
+
+
+@app.get("/api/auth/activity")
+def activity(account=Depends(admin_account)):
+    return auth.history(account["organization"])
+
 
 @app.get("/api/health")
 def health():
     return {"status": "ok", "mode": "fictional-demo"}
 
-@app.get("/api/demo")
+@app.get("/api/demo", dependencies=[Depends(ledger_reader)])
 def demo():
     return reconcile(TENANTS, PAYMENTS, PROPERTIES, "2026-11-30")
 
-@app.post("/api/reconcile-csv")
+@app.post("/api/reconcile-csv", dependencies=[Depends(ledger_reader)])
 async def reconcile_csv(file: UploadFile = File(...)):
     if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(400, "Only CSV files are supported in this phase")
@@ -44,7 +130,7 @@ async def reconcile_csv(file: UploadFile = File(...)):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-@app.get("/api/demo/delinquents.csv")
+@app.get("/api/demo/delinquents.csv", dependencies=[Depends(ledger_reader)])
 def delinquents_csv():
     result = reconcile(TENANTS, PAYMENTS, PROPERTIES, "2026-11-30")
     output = io.StringIO()
@@ -62,12 +148,12 @@ def check_month(month: str):
         raise HTTPException(404, "対象月が見つかりません。")
 
 
-@app.get("/api/months")
+@app.get("/api/months", dependencies=[Depends(ledger_reader)])
 def months():
     return {"months": storage.MONTHS}
 
 
-@app.get("/api/months/{month}")
+@app.get("/api/months/{month}", dependencies=[Depends(ledger_reader)])
 def monthly_ledger(month: str):
     check_month(month)
     return storage.snapshot(month)
@@ -76,6 +162,7 @@ def monthly_ledger(month: str):
 @app.post("/api/months/{month}/imports")
 async def import_month(
     month: str, file: UploadFile = File(...), column_names: list[str] | None = Form(None),
+    account=Depends(ledger_writer),
 ):
     check_month(month)
     filename = (file.filename or "").replace("\\", "/").split("/")[-1][:200]
@@ -97,13 +184,13 @@ async def import_month(
     except ValueError as exc:
         error = str(exc)
 
-    status, detail = await run_in_threadpool(storage.record_import, month, filename, payments, error)
+    status, detail = await run_in_threadpool(storage.record_import, month, filename, payments, error, actor=account["username"])
     if status != "accepted":
         raise HTTPException(400 if error else 409, detail)
     return await run_in_threadpool(storage.snapshot, month)
 
 
-@app.get("/api/months/{month}/statements.{extension}")
+@app.get("/api/months/{month}/statements.{extension}", dependencies=[Depends(ledger_reader)])
 def export_statements(month: str, extension: str):
     check_month(month)
     formats = {
@@ -124,32 +211,116 @@ def export_statements(month: str, extension: str):
     )
 
 
-class DemoAction(BaseModel):
-    actor: Literal["demo-accounting", "demo-reviewer"]
-
-
-class StatementAction(DemoAction):
+class StatementAction(BaseModel):
     action: Literal["submit", "approve", "finalize"]
     revisions: dict[str, str] = Field(min_length=1, max_length=100)
 
 
-class ContactAction(DemoAction):
+class ContactAction(BaseModel):
     contacted: bool
 
 
 @app.post("/api/months/{month}/statement-actions")
-def statement_action(month: str, body: StatementAction):
+def statement_action(month: str, body: StatementAction, account=Depends(ledger_reader)):
+    allowed = {"admin", "accountant"} if body.action == "submit" else {"admin", "approver"}
+    if account["role"] not in allowed:
+        raise HTTPException(403, "この明細操作を行う権限がありません。")
     check_month(month)
     try:
-        return storage.change_statements(month, body.action, body.actor, body.revisions)
+        return storage.change_statements(month, body.action, account["username"], body.revisions)
     except workflow.Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
 
 
 @app.post("/api/months/{month}/contacts/{unit_id}")
-def contact_action(month: str, unit_id: str, body: ContactAction):
+def contact_action(month: str, unit_id: str, body: ContactAction, account=Depends(ledger_writer)):
     check_month(month)
     try:
-        return storage.record_contact(month, unit_id, body.actor, body.contacted)
+        return storage.record_contact(month, unit_id, account["username"], body.contacted)
     except workflow.Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+class PaperEntry(BaseModel):
+    # The same validated fields can be populated by future OCR and reviewed by a person.
+    reference: str = Field(min_length=1, max_length=100, pattern=r"^[a-zA-Z0-9._-]+$")
+    unit_id: str = Field(min_length=1, max_length=50)
+    received: date
+    amount: int = Field(gt=0, le=100_000_000, strict=True)
+
+
+@app.get("/api/months/{month}/paper-candidates", dependencies=[Depends(ledger_writer)])
+def paper_candidates(month: str, q: str = ""):
+    check_month(month)
+    return storage.candidate_units(month, q.strip()[:100])
+
+
+@app.post("/api/months/{month}/paper-entries")
+def paper_entry(month: str, body: PaperEntry, account=Depends(ledger_writer)):
+    check_month(month)
+    received = body.received.isoformat()
+    try:
+        if received[:7] != month:
+            raise ValueError("対象月の入金日を入力してください。")
+        payment = storage.paper_payment(month, body.unit_id, body.reference, received, body.amount)
+    except ValueError as exc:
+        storage.record_import(month, body.reference, [], str(exc), actor=account["username"], source="paper")
+        raise HTTPException(400, str(exc)) from exc
+    status, detail = storage.record_import(month, body.reference, [payment], actor=account["username"], source="paper")
+    if status != "accepted":
+        raise HTTPException(409, detail)
+    return storage.snapshot(month)
+
+
+@app.get("/api/support/catalog")
+def support_catalog():
+    return {"products": cs.CATALOG, "ai": "unconnected", "mode": "curated_faq"}
+
+
+@app.get("/api/support/tickets")
+def support_tickets(account=Depends(any_account)):
+    with storage.connect() as db:
+        return cs.tickets(db, account["username"], staff=account["role"] in {"admin", "support"})
+
+
+@app.post("/api/support/tickets", status_code=201)
+def open_ticket(body: cs.Intake, account=Depends(any_account)):
+    with storage.connect() as db:
+        try:
+            cs.intake(db, account["username"], body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return support_tickets(account)
+
+
+def support_change(account, operation, *args):
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            operation(db, account["username"], *args)
+        except cs.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return support_tickets(account)
+
+
+@app.post("/api/support/tickets/{ticket_id}/analysis")
+def analyze_ticket(ticket_id: int, body: cs.Analysis, account=Depends(roles("support"))):
+    return support_change(account, cs.analyze, ticket_id, body)
+
+
+@app.post("/api/support/tickets/{ticket_id}/decision")
+def decide_ticket(ticket_id: int, body: cs.Decision, account=Depends(admin_account)):
+    return support_change(account, cs.decide, ticket_id, body.action)
+
+
+@app.get("/api/support/tickets/{ticket_id}/handoff")
+def task_handoff(ticket_id: int, account=Depends(roles("admin", "support"))):
+    with storage.connect() as db:
+        try:
+            return cs.handoff(db, ticket_id)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc

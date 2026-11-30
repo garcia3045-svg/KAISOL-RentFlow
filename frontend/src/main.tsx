@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { type Account, post, request, roles } from './api';
+import { PaperEntry, type PaperPayment } from './PaperEntry';
+import { Support } from './Support';
 
 type Row = {
   id: string; property_name: string; room: string; name: string; phone: string;
   expected: number; paid: number; balance: number; unapplied: number; status: string;
 };
-type Actor = 'demo-accounting' | 'demo-reviewer';
 type Action = 'submit' | 'approve' | 'finalize';
 type StatementStatus = 'draft' | 'pending' | 'approved' | 'finalized';
 type Audit = { id: number; actor: string; created_at: string };
@@ -17,7 +19,7 @@ type Statement = {
   history: (Audit & { previous_status: StatementStatus; status: StatementStatus; reason: string })[];
 };
 type ImportEntry = {
-  id: number; filename: string; created_at: string; row_count: number; status: string; detail: string;
+  id: number; filename: string; created_at: string; row_count: number; status: string; detail: string; source: string; username?: string;
 };
 type Result = {
   month: string; as_of: string; ledger: Row[]; delinquents: Row[];
@@ -55,15 +57,6 @@ const csvFieldLabels = ['取引ID列', '入金日列', '振込名義列', '金�
 const actionLabels = { submit: '確認へ回す', approve: '承認', finalize: '確定' };
 const jst = (date: string) => new Date(date).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
 const yen = (amount: number) => '¥' + amount.toLocaleString('ja-JP');
-
-async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(url, options);
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.detail === 'string' ? body.detail : 'データを取得できませんでした。');
-  }
-  return response.json();
-}
 
 function download(name: string, rows: (string | number)[][]) {
   const csv = rows.map(row => row.map(value => {
@@ -153,7 +146,7 @@ function Ledger({ data, tab, busy, onContact }: {
             onChange={event => onContact(row.id, event.target.checked)} /> 対応済</label>
             {!!data.contacts[row.id]?.length && <details className="audit"><summary>対応履歴</summary>
               <ul>{data.contacts[row.id].map(event => <li key={event.id}>
-                {event.contacted ? '対応済み' : '対応済み解除'} · {actorLabels[event.actor]} · {jst(event.created_at)}
+                {event.contacted ? '対応済み' : '対応済み解除'} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
               </li>)}</ul>
             </details>}
           </td>}
@@ -170,9 +163,11 @@ function Ledger({ data, tab, busy, onContact }: {
   </>;
 }
 
-function Statements({ data, busy, onAction }: {
-  data: Result; busy: boolean; onAction: (action: Action, rows: Statement[]) => void;
+function Statements({ data, busy, role, onAction }: {
+  data: Result; busy: boolean; role: Account['role']; onAction: (action: Action, rows: Statement[]) => void;
 }) {
+  const canApprove = role === 'admin' || role === 'approver';
+  const canSubmit = role === 'admin' || role === 'accountant';
   const [selection, setSelection] = useState<Record<string, string>>({});
   const pending = data.statements.filter(row => row.status === 'pending');
   const selected = pending.filter(row => selection[row.property_id] === row.revision);
@@ -193,7 +188,7 @@ function Statements({ data, busy, onAction }: {
     {data.unresolved.length > 0 && <p className="warning">
       未照合入金 {data.unresolved.length}件 / {yen(data.summary.unresolved_amount)}（送金集計の対象外）
     </p>}
-    <div className="approval-toolbar actions">
+    {canApprove && <div className="approval-toolbar actions">
       <label><input type="checkbox" disabled={busy || !pending.length}
         checked={!!pending.length && selected.length === pending.length}
         onChange={event => setSelection(event.target.checked
@@ -201,7 +196,7 @@ function Statements({ data, busy, onAction }: {
       <button className="primary" disabled={busy || !selected.length} onClick={() => onAction('approve', selected)}>
         選択した {selected.length} 件を一括承認
       </button>
-    </div>
+    </div>}
     <div className="tablewrap approval-table" tabIndex={0} role="region" aria-label="オーナー送金予定">
       <table role="table">
         <thead role="rowgroup"><tr role="row"><th scope="col">選択</th><th scope="col">物件 / オーナー</th><th scope="col">回収額</th>
@@ -210,7 +205,7 @@ function Statements({ data, busy, onAction }: {
           const action = row.status === 'finalized' ? null : actionByStatus[row.status];
           return <tr role="row" key={row.property_id}>
             <td role="cell"><input type="checkbox" aria-label={`${row.property_name}を選択`}
-              disabled={busy || row.status !== 'pending'} checked={row.status === 'pending' && selection[row.property_id] === row.revision}
+              disabled={!canApprove || busy || row.status !== 'pending'} checked={row.status === 'pending' && selection[row.property_id] === row.revision}
               onChange={event => setSelection({ ...selection, [row.property_id]: event.target.checked ? row.revision : '' })} /></td>
             <th role="rowheader" scope="row">{row.property_name}<small className="sub">{row.owner}</small></th>
             <td role="cell" data-title="回収額">{yen(row.collected)}</td><td role="cell" data-title="手数料">{yen(row.fee)}</td>
@@ -220,7 +215,7 @@ function Statements({ data, busy, onAction }: {
             </td>
             <td role="cell"><div className="actions">
               <span className={`status workflow-${row.status}`}>{statusLabels[row.status]}</span>
-              {action && <button disabled={busy} aria-label={`${row.property_name}を${actionLabels[action]}`}
+              {action && (action === 'submit' ? canSubmit : canApprove) && <button disabled={busy} aria-label={`${row.property_name}を${actionLabels[action]}`}
                 onClick={() => {
                   if (action !== 'finalize' || window.confirm('この明細を確定しますか？ 確定後は対象の入金と明細を変更できません。')) {
                     onAction(action, [row]);
@@ -229,7 +224,7 @@ function Statements({ data, busy, onAction }: {
             </div>
             {!!row.history.length && <details className="audit"><summary>変更履歴</summary>
               <ul>{row.history.map(event => <li key={event.id}>
-                {statusLabels[event.previous_status]} → {statusLabels[event.status]} · {actorLabels[event.actor]} · {jst(event.created_at)}
+                {statusLabels[event.previous_status]} → {statusLabels[event.status]} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
                 {event.reason.startsWith('import:') && `（再承認・取り込み #${event.reason.slice(7)}）`}
               </li>)}</ul>
             </details>}</td>
@@ -260,10 +255,10 @@ function ImportHistory({ entries }: { entries: ImportEntry[] }) {
     <h2>CSV取り込み履歴</h2>
     {entries.length ? <div className="tablewrap" tabIndex={0} role="region" aria-label="CSV取り込み履歴">
       <table>
-        <thead><tr><th>日時（JST）</th><th>ファイル</th><th>取引件数</th><th>結果</th><th>詳細</th></tr></thead>
+        <thead><tr><th>日時（JST）</th><th>取引元・担当</th><th>取引件数</th><th>結果</th><th>詳細</th></tr></thead>
         <tbody>{entries.map(entry => <tr key={entry.id}>
           <td>{new Date(entry.created_at).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })}</td>
-          <td>{entry.filename}</td><td>{entry.row_count}</td>
+          <td>{entry.filename}<small className="sub">{entry.source === 'paper' ? '手入力' : 'CSV'} {entry.username ?? ''}</small></td><td>{entry.row_count}</td>
           <td><span className={`status ${entry.status === 'accepted' ? 'paid' : 'overpaid'}`}>{importLabels[entry.status]}</span></td>
           <td>{entry.detail || '—'}</td>
         </tr>)}</tbody>
@@ -272,7 +267,8 @@ function ImportHistory({ entries }: { entries: ImportEntry[] }) {
   </>;
 }
 
-function App() {
+function Dashboard({ account, signOut }: { account: Account; signOut: () => void }) {
+  const canWrite = account.role === 'admin' || account.role === 'accountant';
   const [months, setMonths] = useState<string[]>([]);
   const [data, setData] = useState<Result | null>(null);
   const [tab, setTab] = useState<Tab>('ledger');
@@ -280,7 +276,6 @@ function App() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [csvColumns, setCsvColumns] = useState(defaultCsvColumns);
-  const [actor, setActor] = useState<Actor>('demo-accounting');
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -328,15 +323,14 @@ function App() {
     });
   }
 
-  function mutate(endpoint: string, values: object, message: string) {
-    if (!data) return;
+  async function mutate(endpoint: string, values: object, message: string) {
+    if (!data) return false;
     const path = `/api/months/${data.month}`;
-    void run(async () => {
+    let saved = false;
+    await run(async () => {
       try {
-        setData(await request<Result>(path + endpoint, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...values, actor }),
-        }));
+        setData(await post<Result>(path + endpoint, values));
+        saved = true;
         setNotice(message);
       } catch (cause) {
         const latest = await request<Result>(path).catch(() => null);
@@ -344,6 +338,7 @@ function App() {
         throw cause;
       }
     });
+    return saved;
   }
 
   return <div className="shell">
@@ -370,14 +365,11 @@ function App() {
             {months.map(month => <option key={month} value={month}>{month.replace('-', '年')}月</option>)}
           </select>
         </label>
-        <label className="month-control">操作担当（デモ）
-          <select value={actor} disabled={busy} onChange={event => setActor(event.target.value as Actor)}>
-            <option value="demo-accounting">デモ経理担当</option>
-            <option value="demo-reviewer">デモ承認担当</option>
-          </select>
-        </label></div>
+        <div><p>{account.organization} · {roles[account.role]}</p>
+          <button onClick={signOut}>ログアウト</button>
+        </div></div>
       </header>
-      {data && <section className="import">
+      {data && canWrite && <section className="import">
         <span className="importicon" aria-hidden="true">↑</span>
         <div className="importcopy"><strong>銀行入金データを取り込む</strong><p>対象月のCSV（UTF-8 / CP932）</p>
           <details className="csv-mapping">
@@ -398,6 +390,8 @@ function App() {
           }} />
         </label>
       </section>}
+      {data && canWrite && <PaperEntry key={data.month} month={data.month} busy={busy}
+        submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
       {busy && <p role="status">処理中…</p>}
       {notice && <p role="status" className="success">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
@@ -405,8 +399,8 @@ function App() {
       {data && <>
         <Overview data={data} openApprovals={() => setTab('owner')} />
         <section className="panel">
-          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab} data={data} tab={tab} busy={busy} onContact={(id, contacted) => mutate('/contacts/' + id, { contacted }, '電話対応を記録しました。')} />}
-          {tab === 'owner' && <Statements key={data.month} data={data} busy={busy}
+          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab} data={data} tab={tab} busy={busy || !canWrite} onContact={(id, contacted) => mutate('/contacts/' + id, { contacted }, '電話対応を記録しました。')} />}
+          {tab === 'owner' && <Statements key={data.month} data={data} busy={busy} role={account.role}
             onAction={(action, rows) => mutate('/statement-actions', {
               action, revisions: Object.fromEntries(rows.map(row => [row.property_id, row.revision])),
             }, `${rows.length} 件の明細を更新しました。`)} />}
@@ -418,6 +412,56 @@ function App() {
       </>}
     </main>
   </div>;
+}
+
+function App() {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    void request<Account>('/api/auth/me').then(setAccount).catch(() => null).finally(() => setChecking(false));
+  }, []);
+
+  async function signOut() {
+    setError('');
+    try {
+      await post('/api/auth/logout');
+      setAccount(null);
+    } catch (cause) { setError((cause as Error).message); }
+  }
+
+  if (checking) return <main><p role="status">セッションを確認中…</p></main>;
+  if (account) return <>
+    <div className="workspace-content">
+    {error && <p role="alert" className="error">{error}</p>}
+    {account.role === 'support' ? <main><header><div><h1>KAISOL CS ワークスペース</h1><p>{account.organization} · {account.username}</p></div>
+      <button onClick={() => void signOut()}>ログアウト</button></header><p>サポートから管理画面を開けます。</p></main>
+      : <Dashboard account={account} signOut={() => void signOut()} />}
+    </div>
+    <Support key={account.username} account={account} />
+  </>;
+
+  return <main className="login-shell">
+    <section className="panel login-panel">
+      <p className="login-wordmark">RentFlow<span>.</span></p>
+      <h1>ワークスペースにログイン</h1>
+      <p>架空データ専用の開発環境です。</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      <form className="login-form" onSubmit={async event => {
+        event.preventDefault();
+        const data = Object.fromEntries(new FormData(event.currentTarget));
+        setBusy(true); setError('');
+        try { setAccount(await post<Account>('/api/auth/login', data)); }
+        catch (cause) { setError((cause as Error).message); }
+        finally { setBusy(false); }
+      }}>
+        <label>ユーザー名<input name="username" autoComplete="username" maxLength={64} required /></label>
+        <label>パスワード<input name="password" type="password" autoComplete="current-password" maxLength={256} required /></label>
+        <button className="primary" disabled={busy}>ログイン</button>
+      </form>
+    </section>
+  </main>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

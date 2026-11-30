@@ -3,15 +3,11 @@ import io
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
-from app.main import app
-
-client = TestClient(app)
 SAMPLE = Path(__file__).resolve().parents[1] / "sample_payments.csv"
 
 
-def test_demo_can_be_reproduced_by_uploading_sample_csv():
+def test_demo_can_be_reproduced_by_uploading_sample_csv(client):
     demo = client.get("/api/demo")
     imported = client.post(
         "/api/reconcile-csv", files={"file": ("sample.csv", SAMPLE.read_bytes(), "text/csv")}
@@ -32,13 +28,13 @@ def test_demo_can_be_reproduced_by_uploading_sample_csv():
         ("sample.csv", b"id,date,payer,amount\na,2026-11-28," + b"x" * 150_000, "Invalid CSV"),
     ],
 )
-def test_invalid_csv_returns_client_error(filename, content, detail):
+def test_invalid_csv_returns_client_error(client, filename, content, detail):
     response = client.post("/api/reconcile-csv", files={"file": (filename, content, "text/csv")})
     assert response.status_code == 400
     assert detail in response.json()["detail"]
 
 
-def test_delinquency_csv_exports_only_overdue_balances():
+def test_delinquency_csv_exports_only_overdue_balances(client):
     response = client.get("/api/demo/delinquents.csv")
 
     assert response.status_code == 200

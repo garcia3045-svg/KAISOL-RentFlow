@@ -1,0 +1,2 @@
+# Zero additional API budget workflow
+Use Codex with the existing ChatGPT subscription if available within its included usage. Start a task against the repository and instruct it to follow AGENTS.md and ROADMAP.md. GitHub Actions checks code; it does not itself generate code or launch Codex. No API key or paid fallback is configured. Stop at usage limits. Review changes before merge. A continuously running agent is not configured by these files. Do not enable paid GitHub runners or other paid services. Use synthetic data only.

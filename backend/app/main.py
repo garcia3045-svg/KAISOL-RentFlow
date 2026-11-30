@@ -1,13 +1,22 @@
-"""Read-only demonstration API. Never initiates bank transfers."""
+"""Fictional demonstration API and local monthly ledger."""
+from contextlib import asynccontextmanager
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from .core import parse_payments_csv, reconcile
 from .demo import TENANTS, PAYMENTS, PROPERTIES
+from . import exports, storage
 import csv
 import io
 
-app = FastAPI(title="KAISOL RentFlow Demo API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await run_in_threadpool(storage.initialize)
+    yield
+
+
+app = FastAPI(title="KAISOL RentFlow Demo API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
 
@@ -43,3 +52,61 @@ def delinquents_csv():
                          row["expected"], row["paid"], row["balance"], row["due_date"]])
     return Response("\ufeff" + output.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="delinquents-demo.csv"'})
+
+
+def check_month(month: str):
+    if month not in storage.MONTHS:
+        raise HTTPException(404, "対象月が見つかりません。")
+
+
+@app.get("/api/months")
+def months():
+    return {"months": storage.MONTHS}
+
+
+@app.get("/api/months/{month}")
+def monthly_ledger(month: str):
+    check_month(month)
+    return storage.snapshot(month)
+
+
+@app.post("/api/months/{month}/imports")
+async def import_month(month: str, file: UploadFile = File(...)):
+    check_month(month)
+    filename = (file.filename or "").replace("\\", "/").split("/")[-1][:200]
+    payments = []
+    error = ""
+    try:
+        if not filename.lower().endswith(".csv"):
+            raise ValueError("CSVファイルを選択してください。")
+        payments = parse_payments_csv(await file.read(2_000_001))
+        if not payments:
+            raise ValueError("CSVに取引がありません。")
+        if any(payment.date[:7] != month for payment in payments):
+            raise ValueError("対象月以外の取引を含んでいます。対象月ごとにCSVを分けてください。")
+    except csv.Error:
+        error = "CSVの構造または項目の長さが無効です。"
+    except ValueError as exc:
+        error = str(exc)
+
+    status, detail = await run_in_threadpool(storage.record_import, month, filename, payments, error)
+    if status != "accepted":
+        raise HTTPException(400 if error else 409, detail)
+    return await run_in_threadpool(storage.snapshot, month)
+
+
+@app.get("/api/months/{month}/statements.{extension}")
+def export_statements(month: str, extension: str):
+    check_month(month)
+    formats = {
+        "pdf": (exports.pdf, "application/pdf"),
+        "xlsx": (exports.excel, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    }
+    if extension not in formats:
+        raise HTTPException(404, "出力形式が見つかりません。")
+    render, media_type = formats[extension]
+    return Response(
+        render(month, storage.snapshot(month)["statements"]),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="owner-statements-{month}.{extension}"'},
+    )

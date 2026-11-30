@@ -22,3 +22,7 @@ python3 -m venv .venv
 When Chromium is already available, set `RENTFLOW_CHROMIUM` to its executable
 path and run `npm run test:e2e` from `frontend`. Playwright starts the API and
 Vite for desktop and mobile checks. Use synthetic data throughout.
+
+The API and browser tests create temporary SQLite databases. The browser
+suite runs its own API on port 8001 and Vite on port 5174 so it can run
+alongside the normal local demo without changing its database.

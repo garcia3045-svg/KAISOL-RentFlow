@@ -1,12 +1,15 @@
 """Fictional demonstration API and local monthly ledger."""
 from contextlib import asynccontextmanager
+from typing import Literal
+
+from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
-from .core import parse_payments_csv, reconcile
+from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import exports, storage
+from . import exports, storage, workflow
 import csv
 import io
 
@@ -71,7 +74,9 @@ def monthly_ledger(month: str):
 
 
 @app.post("/api/months/{month}/imports")
-async def import_month(month: str, file: UploadFile = File(...)):
+async def import_month(
+    month: str, file: UploadFile = File(...), column_names: list[str] | None = Form(None),
+):
     check_month(month)
     filename = (file.filename or "").replace("\\", "/").split("/")[-1][:200]
     payments = []
@@ -79,7 +84,10 @@ async def import_month(month: str, file: UploadFile = File(...)):
     try:
         if not filename.lower().endswith(".csv"):
             raise ValueError("CSVファイルを選択してください。")
-        payments = parse_payments_csv(await file.read(2_000_001))
+        headers = CSV_COLUMNS if column_names is None else tuple(name.strip() for name in column_names)
+        if any(not name or len(name) > 100 for name in headers):
+            raise ValueError("列名は1〜100文字で指定してください。")
+        payments = parse_payments_csv(await file.read(2_000_001), headers)
         if not payments:
             raise ValueError("CSVに取引がありません。")
         if any(payment.date[:7] != month for payment in payments):
@@ -104,9 +112,44 @@ def export_statements(month: str, extension: str):
     }
     if extension not in formats:
         raise HTTPException(404, "出力形式が見つかりません。")
+    with storage.connect() as db:
+        statements = workflow.finalized(db, month)
+    if not statements:
+        raise HTTPException(409, "対象月に確定済みの明細がありません。")
     render, media_type = formats[extension]
     return Response(
-        render(month, storage.snapshot(month)["statements"]),
+        render(month, statements),
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="owner-statements-{month}.{extension}"'},
     )
+
+
+class DemoAction(BaseModel):
+    actor: Literal["demo-accounting", "demo-reviewer"]
+
+
+class StatementAction(DemoAction):
+    action: Literal["submit", "approve", "finalize"]
+    revisions: dict[str, str] = Field(min_length=1, max_length=100)
+
+
+class ContactAction(DemoAction):
+    contacted: bool
+
+
+@app.post("/api/months/{month}/statement-actions")
+def statement_action(month: str, body: StatementAction):
+    check_month(month)
+    try:
+        return storage.change_statements(month, body.action, body.actor, body.revisions)
+    except workflow.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/months/{month}/contacts/{unit_id}")
+def contact_action(month: str, unit_id: str, body: ContactAction):
+    check_month(month)
+    try:
+        return storage.record_contact(month, unit_id, body.actor, body.contacted)
+    except workflow.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc

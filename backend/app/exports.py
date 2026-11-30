@@ -33,6 +33,9 @@ def excel(month, statements):
     sheet.append(HEADERS)
     for row in statement_rows(statements):
         sheet.append(row)
+        for column in (1, 2):
+            # openpyxl infers formula cells from strings beginning with "=".
+            sheet.cell(sheet.max_row, column).data_type = "s"
     for cell in sheet[3]:
         cell.fill = PatternFill("solid", fgColor=NAVY)
         cell.font = Font(color="FFFFFF", bold=True)

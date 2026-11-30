@@ -229,3 +229,6 @@ test-results/
 
 # Local RentFlow ledger and SQLite sidecar files
 backend/instance/
+
+# Local sales demo runtime, generated accounts and backups
+.sales-demo/

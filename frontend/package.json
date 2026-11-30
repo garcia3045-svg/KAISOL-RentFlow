@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:sales": "playwright test -c playwright.sales.config.ts"
   },
   "dependencies": {
     "react": "^18.3.1",

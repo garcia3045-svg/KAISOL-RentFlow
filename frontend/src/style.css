@@ -86,3 +86,34 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
   .workspace-content{height:calc(100dvh - 68px);overflow:auto;overscroll-behavior:contain}
   .support-launch{bottom:12px}
 }
+.sales-shell main{padding-top:24px}
+.sales-shell .workspace-header{margin-bottom:18px}
+.sales-shell .workspace-header h1{margin:7px 0}
+.sales-label{color:#08765a;font-weight:750;letter-spacing:.035em}
+.sales-shell .metrics article{padding:14px 16px}
+.sales-shell .metriclabel small{color:#466277}
+.sales-shell .metrics h2{margin-top:7px;font-variant-numeric:tabular-nums}
+.sales-shell .overview-grid{margin-bottom:16px}
+.sales-shell .chart-bars{height:96px}
+.sales-shell .import,.sales-shell .paper-panel{margin-bottom:14px}
+.loading{display:flex;align-items:center;gap:9px;padding:9px 12px;background:#edf4f8;border-radius:8px}
+.loading::before{content:'';width:12px;height:12px;border:2px solid #bed4dd;border-top-color:#087e70;border-radius:50%;animation:loading-spin .8s linear infinite}
+@keyframes loading-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.loading::before{animation:none}}
+@media(max-width:900px){.sales-shell .workspace-header{gap:8px}.sales-shell .metrics{gap:8px}.sales-shell .chart-bars{height:74px}}
+@media(max-width:580px){.sales-shell main{padding:14px}.sales-shell .metrics article{padding:10px 12px}.sales-shell .import .actions{width:100%}.sales-shell .chart-bars{height:64px}}
+.mobile-pending{display:none}
+@media(max-width:800px){.mobile-pending{display:inline-flex;align-items:center;min-height:32px;margin-top:4px;padding:4px 10px;color:#175449;background:#e5f5ee;border-color:#cfe7df;font-size:12px}}
+@media(max-width:580px){
+  .sales-shell aside{padding:10px 14px 12px}
+  .sales-shell .brandmark{width:34px;height:34px;font-size:20px}
+  .sales-shell .logo{font-size:20px}
+  .sales-shell aside nav{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:8px}
+  .sales-shell nav button{gap:5px;padding:6px 5px;font-size:11px;min-height:42px}
+  .sales-shell .navicon{font-size:16px;width:15px}
+  .sales-shell aside .notice{display:none}
+  .sales-shell .workspace-header{margin-bottom:12px}
+}
+.support-header{position:sticky;top:-20px;z-index:1;margin:-20px -20px 8px;padding:14px 20px 8px;background:white;border-bottom:1px solid var(--line)}
+.support-header .support-mode{margin:4px 0}
+@media(max-width:480px){.support-header{top:-14px;margin:-14px -14px 8px;padding:10px 14px 7px}}

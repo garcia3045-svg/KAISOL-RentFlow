@@ -8,11 +8,10 @@ import os
 from pathlib import Path
 import sqlite3
 
-from . import customer_success, workflow
+from . import customer_success, sales, workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
-MONTHS = ("2026-11", "2026-10", "2026-09")
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "instance" / "rentflow.sqlite3"
 organization = ContextVar("organization", default="kaisol")
 SCHEMA = """
@@ -69,42 +68,62 @@ def initialize():
     with connect() as db:
         db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
-        if db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
-            return
+        if not db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
+            seed_portfolio(db)
+        seed_months(db)
 
-        properties = [*PROPERTIES, *(
-            Property(f"D{i:02}", f"デモレジデンス {i:02}", f"架空オーナー {i:02}", 500)
-            for i in range(3, 31)
-        )]
-        units = list(TENANTS)
-        for index in range(6, 301):
-            prop = properties[(index - 6) % len(properties)]
-            units.append(Tenant(
-                f"d{index:03}", prop.id, prop.name, str(100 + index),
-                f"架空契約者 {index:03}", 60_000 + (index % 40) * 1_000,
-                "2026-11-28", (f"デモ{index:03}",),
-            ))
-        db.executemany("INSERT INTO owners VALUES (?, ?)", ((p.id, p.owner) for p in properties))
-        db.executemany("INSERT INTO properties VALUES (?, ?, ?, ?)", (
-            (p.id, p.name, p.id, p.fee_rate_basis_points) for p in properties
-        ))
-        db.executemany("INSERT INTO units VALUES (?, ?, ?, ?, ?, ?)", (
-            (t.id, t.property_id, t.room, t.name, t.aliases[0], t.phone) for t in units
-        ))
-        db.executemany("INSERT INTO receivables VALUES (?, ?, ?, ?)", (
-            (month, t.id, t.expected, f"{month}-28") for month in MONTHS for t in units
-        ))
 
-        seed = list(PAYMENTS)
-        for month_index, month in enumerate(MONTHS):
-            for index, tenant in enumerate(units, start=1):
-                if month_index == 0 and index <= len(TENANTS):
-                    continue
-                if (index + month_index) % 11 != 0:
-                    seed.append(Payment(
-                        f"seed-{month}-{index}", f"{month}-25", tenant.aliases[0],
-                        tenant.expected - 15_000 if index % 9 == 0 else tenant.expected,
-                    ))
+def seed_portfolio(db):
+    properties = [*PROPERTIES, *(
+        Property(f"D{i:02}", f"デモレジデンス {i:02}", f"架空オーナー {i:02}", 500)
+        for i in range(3, 31)
+    )]
+    units = list(TENANTS)
+    for index in range(6, 301):
+        prop = properties[(index - 6) % len(properties)]
+        units.append(Tenant(
+            f"d{index:03}", prop.id, prop.name, str(100 + index),
+            f"架空契約者 {index:03}", 60_000 + (index % 40) * 1_000,
+            "2026-11-28", (f"デモ{index:03}",),
+        ))
+    db.executemany("INSERT INTO owners VALUES (?, ?)", ((p.id, p.owner) for p in properties))
+    db.executemany("INSERT INTO properties VALUES (?, ?, ?, ?)", (
+        (p.id, p.name, p.id, p.fee_rate_basis_points) for p in properties
+    ))
+    db.executemany("INSERT INTO units VALUES (?, ?, ?, ?, ?, ?)", (
+        (t.id, t.property_id, t.room, t.name, t.aliases[0], t.phone) for t in units
+    ))
+
+
+
+def seed_months(db):
+    units = db.execute("SELECT id, alias FROM units ORDER BY rowid").fetchall()
+    rents = {t.id: t.expected for t in TENANTS}
+    today = sales.demo_date()
+    for month in sales.months():
+        if db.execute("SELECT 1 FROM receivables WHERE month = ? LIMIT 1", (month,)).fetchone():
+            continue
+        # A stable month index keeps seeded patterns independent of the rolling window.
+        month_index = 11 - int(month[5:])
+        seed = []
+        if today is None and month == "2026-11":
+            seed.extend(PAYMENTS)
+        for index, unit in enumerate(units, start=1):
+            amount = rents.get(unit["id"], 60_000 + (index % 40) * 1_000)
+            db.execute("INSERT INTO receivables VALUES (?, ?, ?, ?)",
+                       (month, unit["id"], amount, f"{month}-28"))
+            if today is None and month == "2026-11" and index <= len(TENANTS):
+                continue
+            if today and unit["id"] in {"t3", "t5"}:
+                continue
+            if (index + month_index) % 11 == 0:
+                continue
+            day = 25
+            if today:
+                day = 1 + (index * 11 + month_index) % 26
+                # Store synthetic scheduled arrivals. Reconciliation excludes dates after the as-of date.
+            seed.append(Payment(f"seed-{month}-{index}", f"{month}-{day:02}",
+                                unit["alias"], amount - 15_000 if index % 9 == 0 else amount))
         db.executemany("INSERT INTO payments VALUES (?, ?, ?, ?, NULL)", map(astuple, seed))
 
 
@@ -135,7 +154,13 @@ def read_snapshot(db, month: str) -> dict:
             WHERE date BETWEEN ? AND ? ORDER BY date, id
         """, (start, end))
     ]
-    result = reconcile(tenants, payments, properties, end)
+    today = sales.demo_date()
+    cutoff = min(end, today.isoformat()) if today else end
+    if today:
+        # Synthetic scheduled arrivals are kept out of the live ledger until their scheduled date.
+        payments = [payment for payment in payments if payment.date <= cutoff
+                    or not payment.id.startswith("seed-")]
+    result = reconcile(tenants, payments, properties, cutoff)
     result["month"] = month
     result["portfolio"] = {
         "units": len(tenants),

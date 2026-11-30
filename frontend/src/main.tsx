@@ -61,7 +61,7 @@ const yen = (amount: number) => '¥' + amount.toLocaleString('ja-JP');
 function download(name: string, rows: (string | number)[][]) {
   const csv = rows.map(row => row.map(value => {
     let text = String(value);
-    if (typeof value === 'string' && /^[=+@\-\t\r]/.test(text)) text = "'" + text;
+    if (typeof value === 'string' && (/^[=+@\-\t\r\n]/.test(text) || /^[=+@\-]/.test(text.normalize('NFKC').trimStart()))) text = "'" + text;
     return '"' + text.replace(/"/g, '""') + '"';
   }).join(',')).join('\r\n');
   const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
@@ -89,14 +89,17 @@ function Overview({ data, openApprovals }: { data: Result; openApprovals: () => 
       <section className="collection collection-chart">
         <div className="chart-heading"><div><strong>月次入金進捗</strong><small>照合済入金の累計 / 請求総額</small></div>
           <b className="collectiontotal">{rate.toFixed(1)}%</b></div>
-        <div className="chart-bars" role="img" aria-label={`月末の入金率 ${rate.toFixed(1)}%、入金累計 ${yen(collected)}`}>
+        <div className="chart-bars" role="img" aria-label={`基準日の入金率 ${rate.toFixed(1)}%、入金累計 ${yen(collected)}`}>
           {data.daily_collected.map((_, index) => {
             const total = data.daily_collected.slice(0, index + 1).reduce((sum, amount) => sum + amount, 0);
             return <span key={index} title={`${index + 1}日: ${yen(total)}`}
               style={{ height: `${expected ? total / expected * 100 : 0}%` }} />;
           })}
         </div>
-        <div className="chart-axis"><span>1日</span><span>15日</span><span>{data.daily_collected.length}日</span></div>
+        <div className="chart-axis"><span>1日</span>
+          {data.daily_collected.length > 2 && <span>{Math.ceil(data.daily_collected.length / 2)}日</span>}
+          {data.daily_collected.length > 1 && <span>{data.daily_collected.length}日</span>}
+        </div>
       </section>
       <section className="approval-card">
         <h2>承認待ちの明細</h2>
@@ -270,6 +273,7 @@ function ImportHistory({ entries }: { entries: ImportEntry[] }) {
 function Dashboard({ account, signOut }: { account: Account; signOut: () => void }) {
   const canWrite = account.role === 'admin' || account.role === 'accountant';
   const [months, setMonths] = useState<string[]>([]);
+  const [salesDate, setSalesDate] = useState<string | null>(null);
   const [data, setData] = useState<Result | null>(null);
   const [tab, setTab] = useState<Tab>('ledger');
   const [busy, setBusy] = useState(true);
@@ -292,8 +296,9 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
 
   function loadInitial() {
     return run(async () => {
-      const catalog = await request<{ months: string[] }>('/api/months');
+      const catalog = await request<{ months: string[]; sales_date: string | null }>('/api/months');
       setMonths(catalog.months);
+      setSalesDate(catalog.sales_date);
       setData(await request<Result>(`/api/months/${catalog.months[0]}`));
     });
   }
@@ -341,10 +346,10 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     return saved;
   }
 
-  return <div className="shell">
+  return <div className={`shell ${salesDate ? "sales-shell" : ""}`}>
     <aside>
       <div className="brand"><span className="brandmark" aria-hidden="true">R</span><div>
-        <div className="logo">RentFlow<span>.</span></div><small>BY KAISOL</small>
+        <div className="logo">RentFlow<span>.</span></div><small>KAISOL</small>
       </div></div>
       <nav aria-label="賃貸管理">
         {(Object.keys(tabs) as Tab[]).map(id => <button key={id} aria-current={tab === id ? 'page' : undefined}
@@ -355,9 +360,10 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
       <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
     </aside>
     <main>
-      <header>
-        <div><h1>家賃管理ダッシュボード</h1>
+      <header className="workspace-header">
+        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>家賃管理ダッシュボード</h1>
           {data && <p>{data.portfolio.units}戸・オーナー{data.portfolio.owners}名　|　基準日 {data.as_of}</p>}
+          {data && salesDate && <button className="mobile-pending" onClick={() => setTab('owner')}>承認待ち {data.approval_pending}件</button>}
         </div>
         <div className="actions header-controls"><label className="month-control">対象月
           <select disabled={busy || !data} value={data?.month ?? ''} onChange={event => selectMonth(event.target.value)}>
@@ -369,6 +375,12 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           <button onClick={signOut}>ログアウト</button>
         </div></div>
       </header>
+      {busy && <p className="loading" role="status">処理中…</p>}
+      {notice && <p role="status" className="success">{notice}</p>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {error && !data && <button disabled={busy} onClick={() => void loadInitial()}>再読み込み</button>}
+      {data && <>
+        <Overview data={data} openApprovals={() => setTab('owner')} />
       {data && canWrite && <section className="import">
         <span className="importicon" aria-hidden="true">↑</span>
         <div className="importcopy"><strong>銀行入金データを取り込む</strong><p>対象月のCSV（UTF-8 / CP932）</p>
@@ -382,22 +394,18 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
             </div>
           </details>
         </div>
+        <div className="actions">
+        {salesDate && <a className="button" href={`/api/months/${data.month}/sample.csv`}>対象月のサンプルCSV</a>}
         <label className="primary" aria-disabled={busy}>CSVを選択
           <input type="file" accept=".csv" disabled={busy} onChange={event => {
             const file = event.target.files?.[0];
             if (file) importFile(file, data.month);
             event.target.value = '';
           }} />
-        </label>
+        </label></div>
       </section>}
       {data && canWrite && <PaperEntry key={data.month} month={data.month} busy={busy}
         submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
-      {busy && <p role="status">処理中…</p>}
-      {notice && <p role="status" className="success">{notice}</p>}
-      {error && <p role="alert" className="error">{error}</p>}
-      {error && !data && <button disabled={busy} onClick={() => void loadInitial()}>再読み込み</button>}
-      {data && <>
-        <Overview data={data} openApprovals={() => setTab('owner')} />
         <section className="panel">
           {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab} data={data} tab={tab} busy={busy || !canWrite} onContact={(id, contacted) => mutate('/contacts/' + id, { contacted }, '電話対応を記録しました。')} />}
           {tab === 'owner' && <Statements key={data.month} data={data} busy={busy} role={account.role}
@@ -444,7 +452,7 @@ function App() {
 
   return <main className="login-shell">
     <section className="panel login-panel">
-      <p className="login-wordmark">RentFlow<span>.</span></p>
+      <p className="login-wordmark">KAISOL RentFlow<span>.</span></p>
       <h1>ワークスペースにログイン</h1>
       <p>架空データ専用の開発環境です。</p>
       {error && <p role="alert" className="error">{error}</p>}

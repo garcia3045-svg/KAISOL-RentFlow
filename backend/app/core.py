@@ -1,0 +1,123 @@
+"""Deterministic rent reconciliation engine. Amounts are integer JPY."""
+from __future__ import annotations
+import csv
+import io
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+
+@dataclass(frozen=True)
+class Tenant:
+    id: str
+    property_id: str
+    property_name: str
+    room: str
+    name: str
+    expected: int
+    due_date: str
+    aliases: tuple[str, ...] = ()
+    phone: str = ""
+
+@dataclass(frozen=True)
+class Payment:
+    id: str
+    date: str
+    payer: str
+    amount: int
+
+@dataclass(frozen=True)
+class Property:
+    id: str
+    name: str
+    owner: str
+    fee_rate_basis_points: int
+
+def normalize_name(value: str) -> str:
+    return re.sub(r"[\s　・･._-]", "", value).casefold()
+
+def parse_payments_csv(content: bytes) -> list[Payment]:
+    if len(content) > 2_000_000:
+        raise ValueError("CSV exceeds 2 MB")
+    decoded = None
+    for encoding in ("utf-8-sig", "cp932"):
+        try:
+            decoded = content.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    if decoded is None:
+        raise ValueError("CSV encoding must be UTF-8 or CP932")
+    rows = csv.DictReader(io.StringIO(decoded))
+    if not rows.fieldnames or not {"id", "date", "payer", "amount"}.issubset(rows.fieldnames):
+        raise ValueError("CSV columns required: id,date,payer,amount")
+    payments = []
+    ids = set()
+    for row in rows:
+        if len(payments) >= 10000:
+            raise ValueError("Too many rows")
+        try:
+            pid = (row["id"] or "").strip()
+            payer = (row["payer"] or "").strip()
+            amount_text = (row["amount"] or "").replace(",", "").strip()
+            date_value = (row["date"] or "").strip()
+            date.fromisoformat(date_value)
+            if not pid or not payer or not re.fullmatch(r"[0-9]+", amount_text):
+                raise ValueError("Missing or invalid payment field")
+            amount = int(amount_text)
+            if amount <= 0 or amount > 100_000_000:
+                raise ValueError("Invalid payment amount")
+            if pid in ids:
+                raise ValueError("Duplicate payment ID in file")
+            ids.add(pid)
+            payments.append(Payment(pid, date_value, payer, amount))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid payment row {len(payments)+2}: {exc}") from exc
+    return payments
+
+def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str) -> dict:
+    date.fromisoformat(as_of)
+    names = defaultdict(set)
+    for t in tenants:
+        for name in (t.name, *t.aliases):
+            names[normalize_name(name)].add(t.id)
+    matched = defaultdict(list)
+    unresolved = []
+    seen = set()
+    for p in payments:
+        if p.id in seen:
+            raise ValueError("Duplicate payment ID")
+        seen.add(p.id)
+        candidates = names.get(normalize_name(p.payer), set())
+        if len(candidates) == 1:
+            matched[next(iter(candidates))].append(p)
+        else:
+            unresolved.append({"id": p.id, "date": p.date, "payer": p.payer,
+                               "amount": p.amount, "reason": "ambiguous" if candidates else "unknown"})
+    ledger = []
+    for t in tenants:
+        paid = sum(p.amount for p in matched[t.id])
+        balance = t.expected - paid
+        overdue = balance > 0 and t.due_date < as_of
+        status = ("overpaid" if balance < 0 else "paid" if balance == 0
+                  else "overdue" if overdue else "pending")
+        ledger.append({"id": t.id, "property_id": t.property_id,
+                       "property_name": t.property_name, "room": t.room,
+                       "name": t.name, "phone": t.phone, "due_date": t.due_date,
+                       "expected": t.expected, "paid": paid, "balance": balance,
+                       "status": status, "payment_ids": [p.id for p in matched[t.id]]})
+    statements = []
+    for prop in properties:
+        gross = sum(row["paid"] for row in ledger if row["property_id"] == prop.id)
+        fee = gross * prop.fee_rate_basis_points // 10000
+        statements.append({"property_id": prop.id, "property_name": prop.name,
+                           "owner": prop.owner, "collected": gross,
+                           "fee": fee, "net": gross-fee,
+                           "fee_rate_basis_points": prop.fee_rate_basis_points})
+    return {"as_of": as_of, "ledger": ledger,
+            "delinquents": [row for row in ledger if row["status"] == "overdue"],
+            "unresolved": unresolved, "statements": statements,
+            "summary": {"expected": sum(t.expected for t in tenants),
+                        "collected": sum(row["paid"] for row in ledger),
+                        "unresolved_amount": sum(p["amount"] for p in unresolved),
+                        "overdue_count": sum(row["status"] == "overdue" for row in ledger)}}

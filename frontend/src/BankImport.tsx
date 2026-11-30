@@ -46,9 +46,9 @@ export function BankImport({ month, sample, submit, close }: {
   }
 
   return <dialog ref={dialog} className="import-dialog" aria-labelledby="bank-title"
-    onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
+    onCancel={event => { event.preventDefault(); if (!busy && (!file || window.confirm('選択したファイルを破棄しますか？'))) close(); }}>
     <div className="toolbar"><div><h2 id="bank-title">銀行明細の取り込み</h2><p>対象月 {month} · CSV / Excel（.xlsx）</p></div>
-      <button onClick={close} disabled={busy}>閉じる</button>
+      <button onClick={() => { if (!file || window.confirm('選択したファイルを破棄しますか？')) close(); }} disabled={busy}>閉じる</button>
     </div>
     <div className="actions">
       <label className="primary file-action">CSV・Excelを選択
@@ -58,7 +58,8 @@ export function BankImport({ month, sample, submit, close }: {
           event.target.value = '';
         }} />
       </label>
-      {sample && <a className="button" href={`/api/months/${month}/sample.csv`}>対象月のサンプルCSV</a>}
+      {sample && <><a className="button" href={`/api/months/${month}/sample.csv`}>対象月のサンプルCSV</a>
+        <a className="button" href={`/api/months/${month}/operations-sample.csv`}>業務検証用CSV</a></>}
     </div>
     <details className="csv-mapping">
       <summary>明細の列名を指定</summary>

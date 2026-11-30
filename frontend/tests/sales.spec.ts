@@ -32,7 +32,7 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   const support = await page.getByRole('button', { name: 'サポート', exact: true }).boundingBox();
   expect(support!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height);
   const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
-  if (images) await page.screenshot({ path: `${images}/ux-${info.project.name}.png`, scale: 'css' });
+  if (images) await page.screenshot({ path: `${images}/operations-${info.project.name}.png`, scale: 'css' });
   if (info.project.name === 'tablet') return;
 
   const index = info.project.name === 'desktop' ? 1 : 2;
@@ -49,7 +49,7 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   });
   await expect(page.getByRole('heading', { name: '取り込み前の確認' })).toBeVisible();
   if (images && info.project.name === 'desktop') {
-    await page.screenshot({ path: `${images}/ux-import-desktop.png`, scale: 'css' });
+    await page.screenshot({ path: `${images}/operations-import-desktop.png`, scale: 'css' });
   }
   await page.getByRole('button', { name: '明細を取り込む', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('を登録しました');
@@ -57,21 +57,51 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   const matched = page.getByRole('row').filter({ hasText: '高橋' });
   await expect(matched.getByText('入金済', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '滞納者一覧' }).click();
+  if (images && info.project.name === 'desktop') {
+    await page.screenshot({ path: `${images}/operations-delinquency.png`, scale: 'css' });
+  }
   await page.getByRole('searchbox').fill('佐藤');
   const late = page.getByRole('checkbox', { name: /佐藤.*の電話対応済み/ });
   await late.click();
   await expect(late).toBeChecked();
+  await page.getByRole('button', { name: '予定・メモ', exact: true }).click();
+  await page.getByLabel('次回対応予定日').fill(today);
+  await page.getByLabel('担当者メモ').fill('架空の折返し予定を確認');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByText('架空の折返し予定を確認', { exact: true })).toBeVisible();
   await page.getByText('対応履歴', { exact: true }).click();
-  await expect(page.getByText(/対応済み · デモ経理担当/)).toBeVisible();
+  await expect(page.getByText(/対応済み · デモ経理担当.*架空の折返し予定を確認/)).toBeVisible();
+  await page.getByRole('button', { name: '照合要確認', exact: true }).click();
+  const unresolved = page.getByRole('button', { name: 'カクウデモフメイの照合を確認' });
+  await unresolved.click();
+  await page.getByLabel('候補を検索').fill('高橋');
+  await page.getByRole('button', { name: /高橋.*202号室/ }).click();
+  await page.getByLabel('処理理由').fill('架空の振込証憑を確認');
+  if (images && info.project.name === 'desktop') {
+    await page.screenshot({ path: `${images}/operations-reconciliation.png`, scale: 'css' });
+  }
+  await page.getByRole('button', { name: '内容を確認' }).click();
+  await page.getByRole('button', { name: '処理を保存' }).click();
+  await expect(page.getByRole('status')).toContainText('照合結果を保存');
+  await page.getByRole('button', { name: '取り込み履歴', exact: true }).click();
+  if (images && info.project.name === 'desktop') {
+    await page.screenshot({ path: `${images}/operations-import-history.png`, scale: 'css' });
+  }
   await page.getByRole('button', { name: 'オーナー送金' }).click();
+  if (images && info.project.name === 'desktop') {
+    await page.screenshot({ path: `${images}/operations-owner.png`, scale: 'css' });
+  }
+  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを確認へ回す' }).click();
   await expect(page.getByRole('row').filter({ hasText: '青山レジデンス' }).getByText('確認待ち', { exact: true })).toBeVisible();
   await logout(page);
   await login(page, 'reviewer');
   await monthSelect.selectOption(month);
   await page.getByRole('button', { name: /^承認待ち/ }).click();
+  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを承認' }).click();
-  await page.getByLabel('承認待ちのみ').uncheck();
+  await expect(page.getByRole('status')).toContainText('明細を更新');
+  await page.getByLabel('明細の状態').selectOption('approved');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを確定' }).click();
   for (const [name, extension] of [['確定済 PDF出力', 'pdf'], ['確定済 Excel出力', 'xlsx']]) {
@@ -92,7 +122,17 @@ test('walks the sales presentation from bank reconciliation to an approved devel
     await portal.getByRole('button', { name: '問い合わせを送信' }).click();
     await expect(portal.locator('details').filter({ hasText: text }).locator('summary')).toContainText('受付済み');
   }
-  await expect(portal.getByText(/対象月を選び、取引ID/).first()).toBeVisible();
+  const question = portal.locator('details').filter({ hasText: `架空の操作質問（${info.project.name}）` });
+  await question.locator('summary').click();
+  await expect(question.getByText(/どの画面で何をしようとしたか/)).toBeVisible();
+  await expect(question.getByText(/対象月を選び、取引ID/)).toHaveCount(0);
+  await question.getByLabel('返信（架空データのみ）').fill('CSVの列名の指定方法を教えてください');
+  await question.getByRole('button', { name: '返信を送信' }).click();
+  await expect(question.getByText(/対象月を選び、取引ID/)).toBeVisible();
+  const tickets = await (await page.request.get('/api/support/tickets')).json();
+  const created = tickets.find((entry: { description: string }) => entry.description === `架空の操作質問（${info.project.name}）`).messages[0].created;
+  const local = new Date(created.replace(' ', 'T') + 'Z').toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+  await expect(question.getByLabel('会話履歴').getByRole('listitem').first().getByText(`お客様 · ${local} JST`, { exact: true })).toBeVisible();
   const bug = portal.locator('details').filter({ hasText: `<b>表示例</b>（${info.project.name}）` });
   await bug.locator('summary').click();
   await expect(bug.getByText(/<b>表示例<\/b>/)).toBeVisible();
@@ -117,6 +157,6 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await expect(inquiry.getByText(/開発タスク #\d+/)).toBeVisible();
   await expect(portal.getByText(/AI、GitHub連携、自動開発は未接続/)).toBeVisible();
   if (images && info.project.name === 'desktop') {
-    await page.screenshot({ path: `${images}/ux-ceo-desktop.png`, scale: 'css' });
+    await page.screenshot({ path: `${images}/operations-ceo-desktop.png`, scale: 'css' });
   }
 });

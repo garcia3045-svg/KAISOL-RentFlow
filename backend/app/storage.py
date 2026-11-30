@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from . import customer_success, sales, workflow
+from . import customer_success, review, sales, workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
@@ -68,8 +68,13 @@ def connect():
 
 def initialize():
     with connect() as db:
-        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA)
+        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA + review.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""
+            INSERT INTO payment_sequence (payment_id)
+            SELECT p.id FROM payments p LEFT JOIN payment_sequence s ON s.payment_id=p.id
+            WHERE s.id IS NULL ORDER BY p.rowid
+        """)
         if not db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
             seed_portfolio(db)
         seed_months(db)
@@ -85,7 +90,7 @@ def seed_portfolio(db):
         prop = properties[(index - 6) % len(properties)]
         units.append(Tenant(
             f"d{index:03}", prop.id, prop.name, str(100 + index),
-            f"架空契約者 {index:03}", 60_000 + (index % 40) * 1_000,
+            ("架空同姓 同名" if sales.demo_date() and index in {7, 8} else f"架空契約者 {index:03}"), 60_000 + (index % 40) * 1_000,
             "2026-11-28", (f"デモ{index:03}",),
         ))
     db.executemany("INSERT INTO owners VALUES (?, ?)", ((p.id, p.owner) for p in properties))
@@ -127,6 +132,20 @@ def seed_months(db):
             seed.append(Payment(f"seed-{month}-{index}", f"{month}-{day:02}",
                                 unit["alias"], amount - 15_000 if index % 9 == 0 else amount))
         db.executemany("INSERT INTO payments VALUES (?, ?, ?, ?, NULL)", map(astuple, seed))
+        if today and month != today.isoformat()[:7]:
+            seed_workflow(db, month)
+
+
+def seed_workflow(db, month):
+    rows = {row["property_id"]: row for row in read_snapshot(db, month)["statements"]}
+    for action, actor, properties in (
+        ("submit", "demo-accounting", ("D28", "D29", "D30")),
+        ("approve", "demo-reviewer", ("D29", "D30")),
+        ("finalize", "demo-reviewer", ("D30",)),
+    ):
+        workflow.transition(db, read_snapshot(db, month), action, actor,
+                            {pid: rows[pid]["revision"] for pid in properties})
+
 
 
 def read_snapshot(db, month: str) -> dict:
@@ -150,19 +169,22 @@ def read_snapshot(db, month: str) -> dict:
             ORDER BY u.property_id, u.room
         """, (month,))
     ]
-    payments = [
-        Payment(*row) for row in db.execute("""
-            SELECT id, date, payer, amount FROM payments
-            WHERE date BETWEEN ? AND ? ORDER BY date, id
-        """, (start, end))
-    ]
     today = sales.demo_date()
     cutoff = min(end, today.isoformat()) if today else end
+    payment_rows = list(db.execute("""
+        SELECT s.id AS payment_rowid, p.id, p.date, p.payer, p.amount, p.import_id
+        FROM payments p JOIN payment_sequence s ON s.payment_id=p.id
+        WHERE p.date BETWEEN ? AND ? ORDER BY p.date, p.id
+    """, (start, end)))
     if today:
-        # Synthetic scheduled arrivals are kept out of the live ledger until their scheduled date.
-        payments = [payment for payment in payments if payment.date <= cutoff
-                    or not payment.id.startswith("seed-")]
-    result = reconcile(tenants, payments, properties, cutoff)
+        payment_rows = [row for row in payment_rows if row["date"] <= cutoff or not row["id"].startswith("seed-")]
+    history, aliases = review.inputs(db, month, payment_rows)
+    payments = [Payment(row["id"], row["date"], row["payer"], row["amount"]) for row in payment_rows]
+    result = reconcile(tenants, payments, properties, cutoff,
+                       decisions={pid: entries[0] for pid, entries in history.items()}, aliases=aliases)
+    result["review_cases"] = review.cases(result, payment_rows, tenants, history, aliases)
+    result["reconciliation_version"] = db.execute("SELECT COALESCE(MAX(id), 0) FROM payment_review").fetchone()[0]
+    result["review_pending"] = sum(row["status"] == "pending" for row in result["review_cases"])
     result["month"] = month
     result["portfolio"] = {
         "units": len(tenants),
@@ -224,25 +246,32 @@ def record_import(month: str, filename: str, payments: list[Payment], error: str
     return status, error
 
 
-def change_statements(month, action, actor, revisions):
+def change_statements(month, action, actor, revisions, versions=None):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        workflow.transition(db, read_snapshot(db, month), action, actor, revisions)
+        workflow.transition(db, read_snapshot(db, month), action, actor, revisions, versions)
         return read_snapshot(db, month)
 
 
-def record_contact(month, unit_id, actor, contacted):
+def record_contact(month, unit_id, actor, contacted, note=None, next_date=None, version=None):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         result = read_snapshot(db, month)
         if unit_id not in {row["id"] for row in result["delinquents"]}:
             raise workflow.Conflict("選択した契約はこの月の滞納一覧にありません。")
         history = result["contacts"].get(unit_id, [])
-        if not history or bool(history[0]["contacted"]) != contacted:
-            db.execute("""
-                INSERT INTO contact_audit (month, unit_id, contacted, actor)
-                VALUES (?, ?, ?, ?)
-            """, (month, unit_id, contacted, actor))
+        current = history[0]["id"] if history else 0
+        if version is not None and version != current:
+            raise workflow.Conflict("対応履歴が更新されました。最新の内容を確認してください。")
+        if note is not None or next_date is not None or not history or bool(history[0]["contacted"]) != contacted:
+            audit_id = db.execute("""
+                INSERT INTO contact_audit (month, unit_id, contacted, actor) VALUES (?, ?, ?, ?)
+            """, (month, unit_id, contacted, actor)).lastrowid
+            latest = history[0] if history else {}
+            db.execute("INSERT INTO contact_details VALUES (?, ?, ?)", (
+                audit_id, next_date if note is not None or next_date is not None else latest.get("next_date"),
+                note if note is not None else latest.get("note", ""),
+            ))
         return read_snapshot(db, month)
 
 
@@ -281,7 +310,7 @@ def paper_payment(month, unit, reference, date_value, amount):
 
 def import_token(snapshot, payments):
     state = [
-        snapshot["month"], snapshot["as_of"],
+        snapshot["month"], snapshot["as_of"], snapshot["reconciliation_version"],
         [(row["status"], row["revision"]) for row in snapshot["statements"]],
         snapshot["unresolved"], [astuple(payment) for payment in payments],
     ]
@@ -335,3 +364,12 @@ def preview_import(month, filename, payments):
     return {"filename": filename, "month": month, "total": len(payments), "rows": rows,
             "counts": counts, "locked": locked, "can_import": not duplicates and not locked,
             "token": import_token(before, payments)}
+
+
+def review_payment(month, actor, body):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        event = review.apply(db, month, actor, read_snapshot(db, month), body)
+        result = read_snapshot(db, month)
+        workflow.invalidate(db, result, event, reason="review", actor=actor)
+        return read_snapshot(db, month)

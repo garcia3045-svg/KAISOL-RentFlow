@@ -15,6 +15,14 @@ CREATE TABLE IF NOT EXISTS cs_events (
     id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL REFERENCES cs_tickets,
     actor TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS cs_messages (
+    id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL REFERENCES cs_tickets,
+    actor TEXT NOT NULL, author_type TEXT NOT NULL, content TEXT NOT NULL,
+    created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS cs_resolutions (
+    ticket_id INTEGER PRIMARY KEY REFERENCES cs_tickets, resolved INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cs_tasks (
     ticket_id INTEGER PRIMARY KEY REFERENCES cs_tickets, product TEXT NOT NULL,
     category TEXT NOT NULL, scope TEXT NOT NULL, stage TEXT NOT NULL
@@ -80,16 +88,70 @@ def event(db, ticket, actor, status):
     db.execute("INSERT INTO cs_events (ticket_id, actor, status) VALUES (?, ?, ?)", (ticket, actor, status))
 
 
+FAQ_TERMS = {
+    "rentflow": {
+        "import": ("csv", "列名", "取り込み", "アップロード", "銀行明細"),
+        "statement": ("送金明細", "pdf", "承認", "確定", "オーナー明細"),
+        "contact": ("滞納", "電話対応", "架電"),
+    },
+}
+CLARIFY = "どの画面で何をしようとしたか、期待した結果と実際の結果を架空データで教えてください。"
+
+
+def relevant_faq(product, text):
+    text = text.casefold()
+    scores = [(sum(term in text for term in terms), topic)
+              for topic, terms in FAQ_TERMS.get(product, {}).items()]
+    if not scores:
+        return None
+    best = max(score for score, _ in scores)
+    topics = [topic for score, topic in scores if score == best and score > 0]
+    return CATALOG[product][topics[0]] if len(topics) == 1 else None
+
+
+def message(db, ticket, actor, author_type, content):
+    db.execute("INSERT INTO cs_messages (ticket_id, actor, author_type, content) VALUES (?, ?, ?, ?)",
+               (ticket, actor, author_type, content))
+
+
 def intake(db, actor, body):
-    faq = CATALOG.get(body.product, {}).get(body.topic)
     description = redact(body.description)
-    if faq is None or not description:
+    if body.topic not in CATALOG.get(body.product, {}) or not description:
         raise ValueError("製品、問い合わせ分野、内容を確認してください。")
+    faq = relevant_faq(body.product, description) if body.category == "howto" else None
     result = db.execute("""
         INSERT INTO cs_tickets (product, customer, category, topic, description, status, faq)
         VALUES (?, ?, ?, ?, ?, 'received', ?)
     """, (body.product, actor, body.category, body.topic, description, faq))
-    event(db, result.lastrowid, actor, "received")
+    ticket_id = result.lastrowid
+    event(db, ticket_id, actor, "received")
+    message(db, ticket_id, actor, "customer", description)
+    if faq or body.category == "howto" or len(description) < 8:
+        message(db, ticket_id, "faq", "guide", faq or CLARIFY)
+
+
+def converse(db, actor, ticket_id, staff, *, content=None, resolved=None):
+    ticket = require_ticket(db, ticket_id)
+    if not staff and ticket["customer"] != actor:
+        raise LookupError("案件が見つかりません。")
+    if resolved is not None:
+        db.execute("""
+            INSERT INTO cs_resolutions VALUES (?, ?)
+            ON CONFLICT(ticket_id) DO UPDATE SET resolved=excluded.resolved
+        """, (ticket_id, resolved))
+        event(db, ticket_id, actor, "resolved" if resolved else "reopened")
+        return
+    clean = redact(content or "")
+    if not clean:
+        raise ValueError("返信内容を入力してください。")
+    status = db.execute("SELECT resolved FROM cs_resolutions WHERE ticket_id=?", (ticket_id,)).fetchone()
+    if status and status["resolved"]:
+        raise Conflict("解決済みの案件を再開してから返信してください。")
+    message(db, ticket_id, actor, "staff" if staff else "customer", clean)
+    event(db, ticket_id, actor, "message")
+    if not staff and ticket["category"] == "howto":
+        faq = relevant_faq(ticket["product"], clean)
+        message(db, ticket_id, "faq", "guide", faq or CLARIFY)
 
 
 def require_ticket(db, ticket_id):
@@ -118,7 +180,9 @@ def analyze(db, actor, ticket_id, body):
         UPDATE cs_tickets SET category=?, topic=?, resolution=?, priority=?, impact=?, proposal=?, risk=?,
           effort=?, parent=?, status=?, faq=? WHERE id=?
     """, (body.category, body.topic, body.resolution, body.priority, body.impact, proposal, body.risk,
-          body.effort, body.parent, status, faq, ticket_id))
+          body.effort, body.parent, status, faq if status == "answered" else None, ticket_id))
+    if status == "answered":
+        message(db, ticket_id, actor, "staff", faq)
     event(db, ticket_id, actor, status)
 
 
@@ -159,6 +223,14 @@ def tickets(db, actor, staff):
             ticket = {key: ticket[key] for key in
                       ("id", "product", "category", "topic", "description", "status", "created", "faq", "parent_status")}
             ticket["history"] = [{"status": item["status"], "created": item["created"]} for item in history]
+        messages = [dict(item) for item in db.execute("""
+            SELECT author_type, content, created FROM cs_messages WHERE ticket_id=? ORDER BY id
+        """, (row["id"],))]
+        ticket["messages"] = messages or [{"author_type": "customer", "content": row["description"], "created": row["created"]}]
+        if not messages and row["status"] != "answered":
+            ticket["faq"] = None
+        resolution = db.execute("SELECT resolved FROM cs_resolutions WHERE ticket_id=?", (row["id"],)).fetchone()
+        ticket["resolved"] = bool(resolution["resolved"]) if resolution else False
         result.append(ticket)
     return result
 

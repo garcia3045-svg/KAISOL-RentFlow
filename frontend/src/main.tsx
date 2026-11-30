@@ -1,20 +1,22 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
 import { BankImport } from './BankImport';
 import { BrandMark, Icon } from './Icons';
 import { type Account, post, request, roles } from './api';
 import { PaperEntry, type PaperPayment } from './PaperEntry';
+import { PaymentReview, type ReviewCase } from './PaymentReview';
 import { Support } from './Support';
 
 type Row = {
-  id: string; property_name: string; room: string; name: string; phone: string;
+  id: string; property_id: string; due_date: string; payment_ids: string[]; property_name: string; room: string; name: string; phone: string;
   expected: number; paid: number; balance: number; unapplied: number; status: string;
 };
 type Action = 'submit' | 'approve' | 'finalize';
 type StatementStatus = 'draft' | 'pending' | 'approved' | 'finalized';
 type Audit = { id: number; actor: string; created_at: string };
-type Contact = Audit & { contacted: 0 | 1 };
+type Contact = Audit & { contacted: 0 | 1; next_date: string | null; note: string };
+type ContactUpdate = { contacted: boolean; next_date?: string | null; note?: string; version?: number };
 type Statement = {
   property_id: string; property_name: string; owner: string; collected: number; fee: number; net: number;
   unapplied: number; status: StatementStatus; revision: string;
@@ -26,6 +28,7 @@ type ImportEntry = {
 type Result = {
   month: string; as_of: string; ledger: Row[]; delinquents: Row[];
   unresolved: { id: string; payer: string; amount: number; reason: string }[];
+  review_cases: ReviewCase[]; review_pending: number; excluded_amount: number;
   statements: Statement[]; imports: ImportEntry[];
   contacts: Record<string, Contact[]>; approval_pending: number; daily_collected: number[];
   portfolio: { units: number; owners: number };
@@ -45,9 +48,6 @@ type LedgerTab = 'ledger' | 'late';
 const labels = { paid: '入金済', unpaid: '未入金', partial: '一部入金', overpaid: '過入金' };
 const paymentStatus = (row: Row): keyof typeof labels =>
   row.unapplied > 0 ? 'overpaid' : row.balance === 0 ? 'paid' : row.paid === 0 ? 'unpaid' : 'partial';
-const reviewReasons: Record<string, string> = {
-  ambiguous: '候補複数', unknown: '名義不明', future: '基準日より後', out_of_period: '対象月外',
-};
 const importLabels: Record<string, string> = { accepted: '登録済', duplicate: '登録済みの取引', rejected: '受付不可' };
 const statusLabels: Record<StatementStatus, string> = {
   draft: '下書き', pending: '確認待ち', approved: '承認済み', finalized: '確定済み',
@@ -81,7 +81,7 @@ function Overview({ data, go }: { data: Result; go: (tab: Tab, filtered?: boolea
   const tasks = [
     { tab: 'late', icon: 'late', title: '滞納者', count: data.delinquents.length },
     { tab: 'late', icon: 'phone', title: '電話対応未完了', count: data.delinquents.filter(row => !called(row.id)).length, filtered: true },
-    { tab: 'unknown', icon: 'unknown', title: '入金照合要確認', count: data.unresolved.length },
+    { tab: 'unknown', icon: 'unknown', title: '入金照合要確認', count: data.review_pending },
     { tab: 'owner', icon: 'owner', title: '承認待ち', count: data.approval_pending, filtered: true },
   ] as const;
   return <>
@@ -110,14 +110,16 @@ function Overview({ data, go }: { data: Result; go: (tab: Tab, filtered?: boolea
   </>;
 }
 
-function Ledger({ data, tab, busy, unfinished, onContact }: {
-  data: Result; tab: LedgerTab; busy: boolean; unfinished: boolean; onContact: (id: string, contacted: boolean) => void;
+function Ledger({ data, tab, busy, unfinished, onDirty, onContact }: {
+  data: Result; tab: LedgerTab; busy: boolean; unfinished: boolean; onDirty: (dirty: boolean) => void; onContact: (id: string, update: ContactUpdate) => Promise<boolean>;
 }) {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [filter, setFilter] = useState('all');
   const [contact, setContact] = useState(unfinished ? 'open' : 'all');
   const [sort, setSort] = useState('default');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [contactDraft, setContactDraft] = useState({ note: '', next: '', version: 0 });
   const late = tab === 'late';
   const source = late ? data.delinquents : data.ledger;
   const contacted = (id: string) => Boolean(data.contacts[id]?.[0]?.contacted);
@@ -126,7 +128,7 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
   const rows = source.filter(row =>
     [row.name, row.property_name, row.room].some(value => normalized(value).includes(searchTerm))
     && (filter === 'all' || paymentStatus(row) === filter)
-    && (contact !== 'open' || !contacted(row.id))
+    && (contact === 'all' || (contact === 'done' ? contacted(row.id) : !contacted(row.id)))
   );
   if (sort === 'balance') rows.sort((a, b) => b.balance - a.balance);
   if (sort === 'paid') rows.sort((a, b) => b.paid - a.paid);
@@ -135,7 +137,14 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
   const pages = Math.ceil(rows.length / size);
   const current = Math.min(page, Math.max(1, pages));
 
+  const done = late ? source.filter(row => contacted(row.id)).length : 0;
   return <>
+    {late && <section className="operations-metrics" aria-label="滞納集計">
+      <article><small>滞納総額</small><strong>{yen(source.reduce((sum, row) => sum + row.balance, 0))}</strong></article>
+      <article><small>滞納者数</small><strong>{source.length}人</strong></article>
+      <article><small>電話対応未完了</small><strong>{source.length - done}件</strong></article>
+      <article><small>電話対応済み</small><strong>{done}件</strong></article>
+    </section>}
     <div className="toolbar ledger-toolbar">
       <h2 tabIndex={-1} data-work-heading>{tabs[tab][1]}</h2>
       <div className="actions">
@@ -150,7 +159,7 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
           <option value="paid">入金額の多い順</option><option value="name">入居者名順</option>
         </select>
         {late && <select aria-label="電話対応" value={contact} onChange={event => { setContact(event.target.value); setPage(1); }}>
-          <option value="all">電話対応すべて</option><option value="open">電話対応未完了</option>
+          <option value="all">電話対応すべて</option><option value="open">電話対応未完了</option><option value="done">電話対応済み</option>
         </select>}
         {late && <button onClick={() => download(`delinquents-${data.month}.csv`, [
           ['物件', '部屋', '氏名', '電話', '滞納額', '対応'],
@@ -160,7 +169,7 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
     </div>
     {rows.length ? <div className="tablewrap ledger-scroll" tabIndex={0} role="region" aria-label={tabs[tab][1]}>
       <table>
-        <thead><tr><th>入居者名</th><th>物件・部屋</th><th>請求額</th><th>入金額</th><th>残高</th><th>対応状況</th>{late && <th>電話対応</th>}</tr></thead>
+        <thead><tr><th>入居者名</th><th>物件・部屋</th><th>請求額</th><th>入金額</th><th>残高</th><th>対応状況</th>{late && <><th>滞納期間</th><th>電話対応</th></>}</tr></thead>
         <tbody>{rows.slice((current - 1) * size, current * size).map(row => <tr key={row.id}>
           <td><strong>{row.name}</strong>{late && row.phone && <small className="sub">{row.phone}</small>}</td>
           <td>{row.property_name}<small className="sub">{row.room}号室</small></td>
@@ -169,18 +178,46 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
             {row.status === 'overdue' && <small className="sub">{contacted(row.id) ? '電話対応済' : '電話対応未完了'}</small>}
             {row.unapplied > 0 && <small className="sub">未充当 {yen(row.unapplied)}</small>}
           </td>
-          {late && <td><label><input type="checkbox" disabled={busy}
-            aria-label={`${row.name}の電話対応済み`} checked={Boolean(data.contacts[row.id]?.[0]?.contacted)}
-            onChange={event => onContact(row.id, event.target.checked)} /> 対応済</label>
+          {late && <td>{Math.round((Date.parse(data.as_of) - Date.parse(row.due_date)) / 86400000)}日
+            <small className="sub">期限 {row.due_date}</small></td>}
+          {late && <td><label className="check-label"><input type="checkbox" disabled={busy || editing !== null}
+            aria-label={`${row.name}の電話対応済み`} checked={contacted(row.id)}
+            onChange={event => void onContact(row.id, { contacted: event.target.checked, version: data.contacts[row.id]?.[0]?.id ?? 0 })} /> 対応済</label>
+            {data.contacts[row.id]?.[0]?.next_date && <small className="sub">次回 {data.contacts[row.id][0].next_date}</small>}
+            {data.contacts[row.id]?.[0]?.note && <small className="sub contact-note">{data.contacts[row.id][0].note}</small>}
+            {!busy && editing === null && <button onClick={() => {
+              const last = data.contacts[row.id]?.[0];
+              setContactDraft({ note: last?.note ?? '', next: last?.next_date ?? '', version: last?.id ?? 0 });
+              setEditing(row.id);
+            }}>予定・メモ</button>}
+            {editing === row.id && <form className="contact-editor" onChange={() => onDirty(true)} onSubmit={async event => {
+              event.preventDefault();
+              if (await onContact(row.id, { contacted: contacted(row.id), next_date: contactDraft.next || null,
+                note: contactDraft.note, version: contactDraft.version })) {
+                setEditing(null); onDirty(false);
+              }
+            }}>
+              <label>次回対応予定日<input type="date" value={contactDraft.next}
+                onChange={event => setContactDraft({ ...contactDraft, next: event.target.value })} /></label>
+              <label>担当者メモ<textarea value={contactDraft.note} maxLength={500}
+                onChange={event => setContactDraft({ ...contactDraft, note: event.target.value })} /></label>
+              <div className="actions"><button type="button" onClick={() => {
+                const last = data.contacts[row.id]?.[0];
+                if ((contactDraft.note !== (last?.note ?? '') || contactDraft.next !== (last?.next_date ?? ''))
+                    && !window.confirm('未保存の入力を破棄しますか？')) return;
+                setEditing(null); onDirty(false);
+              }}>閉じる</button><button className="primary" disabled={busy}>保存</button></div>
+            </form>}
             {!!data.contacts[row.id]?.length && <details className="audit"><summary>対応履歴</summary>
               <ul>{data.contacts[row.id].map(event => <li key={event.id}>
-                {event.contacted ? '対応済み' : '対応済み解除'} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
+                {event.contacted ? '対応済み' : '未完了'} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
+                {event.next_date && ` · 次回 ${event.next_date}`}{event.note && ` · ${event.note}`}
               </li>)}</ul>
             </details>}
           </td>}
         </tr>)}</tbody>
       </table>
-    </div> : <p className="empty">{search || filter !== 'all' || contact === 'open' ? '検索条件に一致する契約はありません。' : '対象の契約はありません。'}</p>}
+    </div> : <p className="empty">{search || filter !== 'all' || contact !== 'all' ? '検索条件に一致する契約はありません。' : '対象の契約はありません。'}</p>}
     <div className="pager">
       <span>{rows.length ? `${(current - 1) * size + 1}–${Math.min(current * size, rows.length)} / ` : ''}{rows.length}件</span>
       {pages > 1 && <div className="actions">
@@ -194,16 +231,46 @@ function Ledger({ data, tab, busy, unfinished, onContact }: {
 function Statements({ data, busy, role, pendingOnly, onAction }: {
   data: Result; busy: boolean; pendingOnly: boolean; role: Account['role']; onAction: (action: Action, rows: Statement[]) => void;
 }) {
-  const [pendingFilter, setPendingFilter] = useState(pendingOnly);
-  const canApprove = role === 'admin' || role === 'approver';
-  const canSubmit = role === 'admin' || role === 'accountant';
-  const [selection, setSelection] = useState<Record<string, string>>({});
-  const pending = data.statements.filter(row => row.status === 'pending');
-  const selected = pending.filter(row => selection[row.property_id] === row.revision);
+  const [state, setState] = useState<StatementStatus | 'all'>(pendingOnly ? 'pending' : 'all');
+  const [query, setQuery] = useState('');
+  const [selection, setSelection] = useState<Record<string, Statement>>({});
+  const allowed = (status: StatementStatus) => status !== 'finalized'
+    && (role === 'admin' || (status === 'draft' ? role === 'accountant' : role === 'approver'));
+  const visible = data.statements.filter(row => (state === 'all' || row.status === state)
+    && (row.owner + ' ' + row.property_name).normalize('NFKC').toLowerCase().includes(query.normalize('NFKC').toLowerCase().trim()));
+  const eligible = visible.filter(row => allowed(row.status));
+  const selected = Object.values(selection);
+  const sameStatus = selected.length > 0 && selected.every(row => row.status === selected[0].status);
+  const batchAction = sameStatus && selected[0].status !== 'finalized' ? actionByStatus[selected[0].status] : null;
+  const stale = selected.some(previous => !data.statements.some(row => row.property_id === previous.property_id
+    && row.status === previous.status && row.revision === previous.revision && row.history[0]?.id === previous.history[0]?.id));
+  const total = (rows: Statement[]) => rows.reduce((sum, row) => sum + row.net, 0);
   const finalized = data.statements.some(row => row.status === 'finalized');
+  const buttonLabels = { submit: '確認申請', approve: '承認', finalize: '確定' };
+  function confirm(action: Action, rows: Statement[]) {
+    const suffix = action === 'finalize' ? '\n確定後は対象の入金と明細を変更できません。' : '';
+    if (window.confirm(`${rows.length}件・送金予定額 ${yen(total(rows))}を${buttonLabels[action]}しますか？${suffix}`)) {
+      setSelection({});
+      onAction(action, rows);
+    }
+  }
+
   return <>
-    <div className="toolbar"><h2 tabIndex={-1} data-work-heading>オーナー送金予定</h2><div className="actions">
-      <label><input type="checkbox" checked={pendingFilter} onChange={event => setPendingFilter(event.target.checked)} /> 承認待ちのみ</label>
+    <section className="operations-metrics statements-metrics" aria-label="送金明細集計">
+      <article><small>送金予定総額</small><strong>{yen(total(data.statements))}</strong></article>
+      {(Object.entries(statusLabels) as [StatementStatus, string][]).map(([status, label]) =>
+        <article key={status}><small>{label}</small><strong>{data.statements.filter(row => row.status === status).length}件</strong></article>)}
+    </section>
+    <div className="toolbar ledger-toolbar"><h2 tabIndex={-1} data-work-heading>オーナー送金予定</h2><div className="actions">
+      <input type="search" placeholder="オーナー名・物件名" aria-label="オーナー名・物件名で検索" value={query} onChange={event => {
+        setQuery(event.target.value); setSelection({});
+      }} />
+      <select aria-label="明細の状態" value={state} onChange={event => {
+        setState(event.target.value as StatementStatus | 'all'); setSelection({});
+      }}>
+        <option value="all">すべての状態</option>
+        {Object.entries(statusLabels).map(([key, title]) => <option key={key} value={key}>{title}</option>)}
+      </select>
       <button onClick={() => download(`owner-statements-${data.month}.csv`, [
         ['物件', 'オーナー', '回収額', '手数料', '送金予定額', '状態'],
         ...data.statements.map(row => [row.property_name, row.owner, row.collected, row.fee, row.net, statusLabels[row.status]]),
@@ -213,31 +280,41 @@ function Statements({ data, busy, role, pendingOnly, onAction }: {
         <a className="button primary" href={`/api/months/${data.month}/statements.xlsx`}>確定済 Excel出力</a>
       </>}
     </div></div>
-    <p>送金予定総額 <strong>{yen(data.statements.reduce((sum, row) => sum + row.net, 0))}</strong>
-      {!finalized && ' ・ 確定後にPDF・Excelを出力できます。'}</p>
+    {!finalized && <p>確定後にPDF・Excelを出力できます。</p>}
     {data.unresolved.length > 0 && <p className="warning">
       未照合入金 {data.unresolved.length}件 / {yen(data.summary.unresolved_amount)}（送金集計の対象外）
     </p>}
-    {canApprove && <div className="approval-toolbar actions">
-      <label><input type="checkbox" disabled={busy || !pending.length}
-        checked={!!pending.length && selected.length === pending.length}
-        onChange={event => setSelection(event.target.checked
-          ? Object.fromEntries(pending.map(row => [row.property_id, row.revision])) : {})} /> 確認待ちをすべて選択</label>
-      <button className="primary" disabled={busy || !selected.length} onClick={() => onAction('approve', selected)}>
-        選択した {selected.length} 件を一括承認
-      </button>
+    {role !== 'viewer' && <div className="approval-toolbar actions">
+      <label className="check-label"><input type="checkbox" disabled={busy || !eligible.length}
+        checked={!!eligible.length && eligible.every(row => selection[row.property_id])}
+        onChange={event => setSelection(event.target.checked ? Object.fromEntries(eligible.map(row => [row.property_id, row])) : {})} />
+        表示中の操作可能な明細をすべて選択</label>
+      {!!selected.length && <>
+        <strong>{selected.length}件 · {yen(total(selected))}</strong>
+        <button onClick={() => setSelection({})} disabled={busy}>選択解除</button>
+      </>}
+      {batchAction && <button className="primary" disabled={busy || stale} onClick={() => confirm(batchAction, selected)}>
+        一括{buttonLabels[batchAction]}
+      </button>}
+      {!!selected.length && !sameStatus && <span className="warning" role="status">同じ状態の明細を選択してください。</span>}
+      {stale && <span className="warning" role="status">明細が更新されました。選択し直してください。</span>}
     </div>}
-    {pendingFilter && !pending.length && <p className="empty">承認待ちの明細はありません。</p>}
+    {!visible.length && <p className="empty">該当する明細はありません。</p>}
     <div className="tablewrap approval-table" tabIndex={0} role="region" aria-label="オーナー送金予定">
       <table role="table">
         <thead role="rowgroup"><tr role="row"><th scope="col">選択</th><th scope="col">物件 / オーナー</th><th scope="col">回収額</th>
           <th scope="col">手数料</th><th scope="col">送金予定額</th><th scope="col">状態・操作</th></tr></thead>
-        <tbody role="rowgroup">{(pendingFilter ? pending : data.statements).map(row => {
+        <tbody role="rowgroup">{visible.map(row => {
           const action = row.status === 'finalized' ? null : actionByStatus[row.status];
           return <tr role="row" key={row.property_id}>
-            <td role="cell"><input type="checkbox" aria-label={`${row.property_name}を選択`}
-              disabled={!canApprove || busy || row.status !== 'pending'} checked={row.status === 'pending' && selection[row.property_id] === row.revision}
-              onChange={event => setSelection({ ...selection, [row.property_id]: event.target.checked ? row.revision : '' })} /></td>
+            <td role="cell">{allowed(row.status) ? <input type="checkbox" aria-label={`${row.property_name}を選択`}
+              disabled={busy} checked={Boolean(selection[row.property_id])}
+              onChange={event => setSelection(previous => {
+                const next = { ...previous };
+                if (event.target.checked) next[row.property_id] = row;
+                else delete next[row.property_id];
+                return next;
+              })} /> : <small>{row.status === 'finalized' ? '確定済み' : row.status === 'draft' ? '経理の操作待ち' : '承認担当の操作待ち'}</small>}</td>
             <th role="rowheader" scope="row">{row.property_name}<small className="sub">{row.owner}</small></th>
             <td role="cell" data-title="回収額">{yen(row.collected)}</td><td role="cell" data-title="手数料">{yen(row.fee)}</td>
             <td role="cell" data-title="送金予定額"><strong>{yen(row.net)}</strong>
@@ -246,17 +323,18 @@ function Statements({ data, busy, role, pendingOnly, onAction }: {
             </td>
             <td role="cell"><div className="actions">
               <span className={`status workflow-${row.status}`}>{statusLabels[row.status]}</span>
-              {action && (action === 'submit' ? canSubmit : canApprove) && <button disabled={busy} aria-label={`${row.property_name}を${actionLabels[action]}`}
-                onClick={() => {
-                  if (action !== 'finalize' || window.confirm('この明細を確定しますか？ 確定後は対象の入金と明細を変更できません。')) {
-                    onAction(action, [row]);
-                  }
-                }}>{actionLabels[action]}</button>}
+              {action && allowed(row.status) && <button disabled={busy} aria-label={`${row.property_name}を${actionLabels[action]}`}
+                onClick={() => confirm(action, [row])}>{actionLabels[action]}</button>}
             </div>
+            <details className="audit"><summary>明細詳細</summary>
+              <p>対象月 {data.month} · 手数料 {yen(row.fee)} · 送金予定 {yen(row.net)}</p>
+              <ul>{data.ledger.filter(unit => unit.property_id === row.property_id).map(unit =>
+                <li key={unit.id}>{unit.room}号室 {unit.name} · 請求 {yen(unit.expected)} · 入金 {yen(unit.paid)} · 残高 {yen(unit.balance)}</li>)}</ul>
+            </details>
             {!!row.history.length && <details className="audit"><summary>変更履歴</summary>
               <ul>{row.history.map(event => <li key={event.id}>
                 {statusLabels[event.previous_status]} → {statusLabels[event.status]} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
-                {event.reason.startsWith('import:') && `（再承認・取り込み #${event.reason.slice(7)}）`}
+                {event.reason.includes(':') && `（再承認・${event.reason.startsWith('review:') ? '手動照合' : '取り込み'} #${event.reason.split(':')[1]}）`}
               </li>)}</ul>
             </details>}</td>
           </tr>;
@@ -266,24 +344,13 @@ function Statements({ data, busy, role, pendingOnly, onAction }: {
   </>;
 }
 
-function Review({ data }: { data: Result }) {
-  return <>
-    <h2 tabIndex={-1} data-work-heading>照合要確認</h2>
-    <p>要確認の入金 <strong>{yen(data.summary.unresolved_amount)}</strong></p>
-    {data.unresolved.length ? <div className="tablewrap" tabIndex={0} role="region" aria-label="照合要確認">
-      <table>
-        <thead><tr><th>取引ID</th><th>振込名義</th><th>金額</th><th>理由</th></tr></thead>
-        <tbody>{data.unresolved.map(row => <tr key={row.id}>
-          <td>{row.id}</td><td>{row.payer}</td><td>{yen(row.amount)}</td><td>{reviewReasons[row.reason]}</td>
-        </tr>)}</tbody>
-      </table>
-    </div> : <p className="empty">要確認の入金はありません。</p>}
-  </>;
-}
-
 function ImportHistory({ entries }: { entries: ImportEntry[] }) {
   return <>
-    <h2>CSV取り込み履歴</h2>
+    <section className="operations-metrics" aria-label="取り込み集計">
+      {(['accepted', 'duplicate', 'rejected'] as const).map(status =>
+        <article key={status}><small>{importLabels[status]}</small><strong>{entries.filter(entry => entry.status === status).length}件</strong></article>)}
+    </section>
+    <h2 tabIndex={-1} data-work-heading>CSV取り込み履歴</h2>
     {entries.length ? <div className="tablewrap" tabIndex={0} role="region" aria-label="CSV取り込み履歴">
       <table>
         <thead><tr><th>日時（JST）</th><th>取引元・担当</th><th>取引件数</th><th>結果</th><th>詳細</th></tr></thead>
@@ -312,12 +379,26 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
   const [collapsed, setCollapsed] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showPaper, setShowPaper] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const main = useRef<HTMLElement>(null);
+
+  function mayLeave() {
+    return !dirty || window.confirm('未保存の入力を破棄しますか？');
+  }
+
+  function resetForms() {
+    setDirty(false); setShowPaper(false); setShowImport(false);
+  }
 
   function go(next: Tab, filtered = false, focus = false) {
+    if (busy || !mayLeave()) return;
+    resetForms();
+    setError(''); setNotice('');
     setTab(next);
     setWorkspaceFilter(filtered);
     setNavigation(value => value + 1);
-    if (focus) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-work-heading]')?.focus());
+    main.current?.closest('.workspace-content')?.scrollTo({ top: 0 });
+    if (focus) requestAnimationFrame(() => main.current?.querySelector<HTMLElement>('[data-work-heading]')?.focus({ preventScroll: true }));
   }
 
   async function run(operation: () => Promise<void>) {
@@ -345,6 +426,9 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
   useEffect(() => { void loadInitial(); }, []);
 
   function selectMonth(month: string) {
+    if (busy || !mayLeave()) return;
+    resetForms();
+    main.current?.closest('.workspace-content')?.scrollTo({ top: 0 });
     void run(async () => {
       setData(await request<Result>(`/api/months/${month}`));
     });
@@ -392,16 +476,16 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
         aria-expanded={!collapsed} aria-controls="workspace-nav" onClick={() => setCollapsed(!collapsed)}><Icon name="menu" /></button></div>
       <nav id="workspace-nav" aria-label="賃貸管理">
         {(Object.keys(tabs) as Tab[]).map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
-          aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} onClick={() => go(id)}>
+          aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} disabled={busy} onClick={() => go(id)}>
           <Icon name={id} /><span>{tabs[id][0]}</span>
         </button>)}
       </nav>
       <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
     </aside>
-    <main>
+    <main ref={main}>
       <header className="workspace-header">
-        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>家賃管理ダッシュボード</h1>
-          {data && <p>{data.portfolio.units}戸・オーナー{data.portfolio.owners}名　|　基準日 {data.as_of}</p>}
+        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>{tab === 'ledger' ? '家賃管理ダッシュボード' : tabs[tab][0]}</h1>
+          {data && <p>{tab === 'ledger' && `${data.portfolio.units}戸・オーナー${data.portfolio.owners}名　|　`}基準日 {data.as_of}</p>}
         </div>
         <div className="actions header-controls"><label className="month-control">対象月
           <select disabled={busy || !data} value={data?.month ?? ''} onChange={event => selectMonth(event.target.value)}>
@@ -410,7 +494,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           </select>
         </label>
         <div><p>{account.organization} · {roles[account.role]}</p>
-          <button onClick={signOut}>ログアウト</button>
+          <button disabled={busy} onClick={() => { if (mayLeave()) signOut(); }}>ログアウト</button>
         </div></div>
       </header>
       {busy && <p className="loading" role="status">処理中…</p>}
@@ -418,24 +502,27 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
       {error && <p role="alert" className="error">{error}</p>}
       {error && !data && <button disabled={busy} onClick={() => void loadInitial()}>再読み込み</button>}
       {data && <>
-        <Overview data={data} go={(target, filtered) => go(target, filtered, true)} />
-        {canWrite && <div className="actions work-actions">
-          <button className="primary" disabled={busy} onClick={() => setShowImport(true)}><Icon name="imports" />銀行明細を取り込む</button>
-          <button disabled={busy} onClick={() => setShowPaper(!showPaper)} aria-expanded={showPaper}>紙の入金記録を入力</button>
+        {tab === 'ledger' && <Overview data={data} go={(target, filtered) => go(target, filtered, true)} />}
+        {tab === 'ledger' && canWrite && <div className="actions work-actions">
+          <button className="primary" disabled={busy} onClick={() => { if (mayLeave()) { resetForms(); setShowImport(true); } }}><Icon name="imports" />銀行明細を取り込む</button>
+          <button disabled={busy} onClick={() => { if (!showPaper || mayLeave()) { setDirty(false); setShowPaper(!showPaper); } }} aria-expanded={showPaper}>紙の入金記録を入力</button>
         </div>}
         {showImport && <BankImport key={data.month} month={data.month} sample={Boolean(salesDate)}
           submit={importFile} close={() => setShowImport(false)} />}
-        {showPaper && canWrite && <PaperEntry key={data.month} month={data.month} busy={busy}
+        {tab === 'ledger' && showPaper && canWrite && <PaperEntry key={data.month} month={data.month} busy={busy} onDirty={setDirty}
           submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
         <section className="panel work-panel">
-          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onContact={(id, contacted) => mutate('/contacts/' + id, { contacted }, '電話対応を記録しました。')} />}
+          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
           {tab === 'owner' && <Statements key={data.month + navigation} data={data} busy={busy} role={account.role} pendingOnly={workspaceFilter}
             onAction={(action, rows) => mutate('/statement-actions', {
               action, revisions: Object.fromEntries(rows.map(row => [row.property_id, row.revision])),
+              versions: Object.fromEntries(rows.map(row => [row.property_id, row.history[0]?.id ?? 0])),
             }, `${rows.length} 件の明細を更新しました。`)} />}
-          {tab === 'unknown' && <Review data={data} />}
+          {tab === 'unknown' && <PaymentReview key={data.month + navigation} rows={data.review_cases} units={data.ledger}
+            pending={data.review_pending} excluded={data.excluded_amount} busy={busy} writable={canWrite} onDirty={setDirty}
+            submit={values => mutate('/payment-review', values, '照合結果を保存しました。')} />}
           {tab === 'imports' && <ImportHistory entries={data.imports} />}
-          {data.summary.unapplied_amount > 0 && <p className="foot">未充当の過入金 {yen(data.summary.unapplied_amount)}（送金集計の対象外）</p>}
+          {(tab === 'ledger' || tab === 'owner') && data.summary.unapplied_amount > 0 && <p className="foot">未充当の過入金 {yen(data.summary.unapplied_amount)}（送金集計の対象外）</p>}
           {tab === 'owner' && <p className="foot">試算明細です。実際の送金操作はありません。</p>}
         </section>
       </>}

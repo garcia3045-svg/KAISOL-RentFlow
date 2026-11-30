@@ -49,8 +49,10 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByRole('button', { name: '明細を取り込む', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('を登録しました。');
   await page.getByRole('button', { name: /^入金照合要確認/ }).click();
-  await expect(page.getByRole('cell', { name: `架空名義-${testInfo.project.name}` })).toBeVisible();
+  await expect(page.getByText(`架空名義-${testInfo.project.name}`, { exact: true })).toBeVisible();
 
+  await expect(importer).toHaveCount(0);
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
   await importer.click();
   if (customMapping) {
     await page.getByText('明細の列名を指定', { exact: true }).click();
@@ -60,8 +62,10 @@ test('registers a monthly import, reviews audit history and exports statements',
   await file.setInputFiles(fixture);
   await expect(page.getByText('重複した取引IDを除いたファイルを選択してください。')).toBeVisible();
   await expect(page.getByRole('button', { name: '明細を取り込む', exact: true })).toBeDisabled();
+  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '閉じる', exact: true }).click();
-  await expect(page.getByRole('cell', { name: `架空名義-${testInfo.project.name}` })).toBeVisible();
+  await page.getByRole('button', { name: /^入金照合要確認/ }).click();
+  await expect(page.getByText(`架空名義-${testInfo.project.name}`, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '取り込み履歴' }).click();
   const auditRows = page.getByRole('row').filter({ hasText: fixture.name });
   await expect(auditRows).toHaveCount(1);
@@ -76,36 +80,53 @@ test('registers a monthly import, reviews audit history and exports statements',
   const reviewMonth = testInfo.project.name === 'mobile' ? '2026-09' : '2026-10';
   await month.selectOption(reviewMonth);
   await expect(page.getByText('この月の取り込み履歴はありません。')).toBeVisible();
-  await expect(page.getByRole('progressbar', { name: '入金率' })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '入金率' })).toHaveCount(0);
   await page.getByRole('button', { name: 'オーナー送金' }).click();
   await expect(page.getByRole('link', { name: /確定済 PDF出力/ })).toHaveCount(0);
-  await page.getByRole('button', { name: '青山レジデンスを確認へ回す' }).click();
-  await page.getByRole('button', { name: '桜ハイツを確認へ回す' }).click();
+  await page.getByLabel('青山レジデンスを選択').check();
+  await page.getByLabel('桜ハイツを選択').check();
+  page.once('dialog', dialog => {
+    expect(dialog.message()).toMatch(/2件・送金予定額 ¥/);
+    return dialog.accept();
+  });
+  await page.getByRole('button', { name: '一括確認申請' }).click();
+  await expect(page.getByRole('status')).toContainText('2 件の明細を更新');
+  await page.getByLabel('青山レジデンスを選択').check();
+  await page.getByLabel('デモレジデンス 03を選択').check();
+  await expect(page.getByText('同じ状態の明細を選択してください。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '一括承認', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
   const pendingCard = page.getByRole('button', { name: /^承認待ち/ });
   await expect(pendingCard).toContainText('2');
   await pendingCard.click();
-  await expect(page.getByLabel('承認待ちのみ')).toBeChecked();
+  await expect(page.getByLabel('明細の状態')).toHaveValue('pending');
   await expect(page.getByRole('region', { name: 'オーナー送金予定' }).getByRole('row')).toHaveCount(3);
   if (screenshotPath) {
     await page.getByRole('heading', { name: 'オーナー送金予定' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
     await page.screenshot({ path: `${screenshotPath}/approvals-${testInfo.project.name}.png`, scale: 'css' });
   }
-  await page.getByLabel('確認待ちをすべて選択').check();
-  await page.getByRole('button', { name: '選択した 2 件を一括承認' }).click();
-  await page.getByLabel('承認待ちのみ').uncheck();
+  await page.getByLabel('表示中の操作可能な明細をすべて選択').check();
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '一括承認', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('2 件の明細を更新');
+  await page.getByLabel('明細の状態').selectOption('approved');
   const first = page.getByRole('row').filter({ hasText: '青山レジデンス' });
   await expect(first.getByText('承認済み', { exact: true })).toBeVisible();
   await first.getByText('変更履歴').click();
   await expect(first.getByText(new RegExp(`確認待ち → 承認済み · ${operator}`))).toBeVisible();
+  await page.getByLabel('表示中の操作可能な明細をすべて選択').check();
   page.once('dialog', dialog => dialog.accept());
-  await page.getByRole('button', { name: '青山レジデンスを確定' }).click();
+  await page.getByRole('button', { name: '一括確定', exact: true }).click();
+  await page.getByLabel('明細の状態').selectOption('all');
   for (const [label, extension] of [['確定済 PDF出力', 'pdf'], ['確定済 Excel出力', 'xlsx']]) {
     const download = page.waitForEvent('download');
     await page.getByRole('link', { name: label }).click();
     expect((await download).suggestedFilename()).toBe(`owner-statements-${reviewMonth}.${extension}`);
   }
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
   await page.getByRole('button', { name: /^滞納者\s*\d/ }).click();
   await expect(page.getByLabel('電話対応', { exact: true })).toHaveValue('all');
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
   await page.getByRole('button', { name: /^電話対応未完了/ }).click();
   await expect(page.getByLabel('電話対応', { exact: true })).toHaveValue('open');
   await page.getByLabel('電話対応', { exact: true }).selectOption('all');
@@ -132,6 +153,17 @@ test('reviews a paper entry and moves a support request through CS and CEO appro
   await page.goto('/');
   await signIn('demo-admin', process.env.RENTFLOW_E2E_PASSWORD!);
   await page.getByText('紙の入金記録を入力', { exact: true }).click();
+  await page.getByLabel('取引ID', { exact: true }).fill(`paper-${testInfo.project.name}`);
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.getByRole('button', { name: '滞納者一覧', exact: true }).click();
+  await expect(page.getByLabel('取引ID', { exact: true })).toHaveValue(`paper-${testInfo.project.name}`);
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '滞納者一覧', exact: true }).click();
+  await expect(page.getByLabel('取引ID', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('progressbar')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '滞納者一覧', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '入金管理', exact: true }).click();
+  await page.getByRole('button', { name: '紙の入金記録を入力' }).click();
   await page.getByLabel('取引ID', { exact: true }).fill(`paper-${testInfo.project.name}`);
   await page.getByLabel('入金額（円）').fill('250');
   await page.getByLabel('入居者候補').fill('サトウケンタ');

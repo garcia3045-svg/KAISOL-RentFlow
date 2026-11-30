@@ -97,24 +97,36 @@ def parse_payments_csv(content: bytes, headers: tuple[str, ...] | None = CSV_COL
             raise ValueError(f"Invalid payment row {len(payments)+2}: {exc}") from exc
     return payments
 
-def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str) -> dict:
+def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str, *, decisions=None, aliases=None) -> dict:
     cutoff = date.fromisoformat(as_of)
     due_dates = {t.id: date.fromisoformat(t.due_date) for t in tenants}
     names = defaultdict(set)
     for t in tenants:
         for name in (t.name, *t.aliases):
             names[normalize_name(name)].add(t.id)
+    decisions = decisions or {}
+    aliases = aliases or {}
     matched = defaultdict(list)
     unresolved = []
+    excluded_amount = 0
     seen = set()
     for p in payments:
         if p.id in seen:
             raise ValueError("Duplicate payment ID")
         seen.add(p.id)
-        candidates = names.get(normalize_name(p.payer), set())
+        decision = decisions.get(p.id)
+        candidates = names.get(normalize_name(p.payer), set()) | (aliases.get(p.id, set()) & due_dates.keys())
+        if decision:
+            if decision["disposition"] == "excluded":
+                excluded_amount += p.amount
+                continue
+            if decision["disposition"] == "matched":
+                candidates = {decision["unit_id"]}
         received_on = date.fromisoformat(p.date)
         if received_on > cutoff:
             reason = "future"
+        elif decision and decision["disposition"] in {"held", "pending"}:
+            reason = decision["disposition"]
         elif len(candidates) != 1:
             reason = "ambiguous" if candidates else "unknown"
         else:
@@ -148,7 +160,7 @@ def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[P
                            "owner": prop.owner, "collected": gross,
                            "fee": fee, "net": gross-fee,
                            "fee_rate_basis_points": prop.fee_rate_basis_points})
-    return {"as_of": as_of, "ledger": ledger,
+    return {"as_of": as_of, "ledger": ledger, "excluded_amount": excluded_amount,
             "delinquents": [row for row in ledger if row["status"] == "overdue"],
             "unresolved": unresolved, "statements": statements,
             "summary": {"expected": sum(t.expected for t in tenants),

@@ -33,3 +33,20 @@ def sample_csv(month):
     writer.writerow((f"sales-{month}-matched", received, tenant.aliases[0], tenant.expected))
     writer.writerow((f"sales-{month}-review", received, "カクウデモフメイ", 1200))
     return "\ufeff" + output.getvalue()
+
+
+
+def operations_csv(month):
+    today = demo_date()
+    day = min(today.day, 25) if today and today.isoformat().startswith(month) else 25
+    received = f"{month}-{day:02}"
+    output = StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(("取引番号", "振込日", "振込名義", "振込金額"))
+    for key, payer, amount in (
+        ("normal", "タカハシミサキ", 75000), ("family", "カクウタカハシカゾク", 4500),
+        ("shared", "架空同姓 同名", 54000), ("partial", "サトウケンタ", 12000),
+        ("excess", "デモ006", 100000), ("unknown", "カクウショウサイフメイ", 3200),
+    ):
+        writer.writerow((f"operations-{month}-{key}", received, payer, amount))
+    return "\ufeff" + output.getvalue()

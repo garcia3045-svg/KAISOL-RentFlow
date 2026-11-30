@@ -13,6 +13,7 @@
 - [x] Add product-keyed support, CEO approvals and local development handoff.
 - [x] Package the fictional sales demo with Windows startup, rolling data, backups and a browser-verified walkthrough.
 - [x] Add a task-oriented workbench and preview-first CSV/XLSX bank imports.
+- [x] Add dedicated operations pages, batch remittance decisions, manual reconciliation, and contextual support conversations.
 - [ ] Harden for production identity, credential lifecycle, organization administration and security review.
 - [ ] Connect additional product catalogs and approved GitHub/QA/notification adapters.
 - [ ] Evaluate image extraction and email integrations only after explicit approval of cost and privacy.

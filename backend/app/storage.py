@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import astuple
 from datetime import date
+import hashlib
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -181,11 +183,14 @@ def snapshot(month: str) -> dict:
         return read_snapshot(db, month)
 
 
-def record_import(month: str, filename: str, payments: list[Payment], error: str = "", *, actor=None, source="csv") -> tuple[str, str]:
+def record_import(month: str, filename: str, payments: list[Payment], error: str = "", *, actor=None, source="csv", preview_token=None) -> tuple[str, str]:
     """Serialize check and write, committing the outcome even when the batch is rejected."""
     status = "rejected" if error else "accepted"
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        if not error and preview_token is not None:
+            if preview_token != import_token(read_snapshot(db, month), payments):
+                status, error = "rejected", "台帳またはファイルが変更されました。再プレビューしてください。"
         if not error:
             # Temporary staging avoids the SQLite host-parameter limit for large batches.
             db.execute("CREATE TEMP TABLE incoming (id TEXT PRIMARY KEY, date TEXT, payer TEXT, amount INTEGER)")
@@ -272,3 +277,61 @@ def paper_payment(month, unit, reference, date_value, amount):
     if sum(alias in {normalize_name(row["name"]), normalize_name(row["alias"])} for row in rows) != 1:
         raise ValueError("この契約を一意に照合できません。")
     return Payment(reference, date_value, selected["alias"], amount)
+
+
+def import_token(snapshot, payments):
+    state = [
+        snapshot["month"], snapshot["as_of"],
+        [(row["status"], row["revision"]) for row in snapshot["statements"]],
+        snapshot["unresolved"], [astuple(payment) for payment in payments],
+    ]
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def preview_import(month, filename, payments):
+    """Run the same reconciliation against a transaction that is always rolled back."""
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            before = read_snapshot(db, month)
+            db.execute("CREATE TEMP TABLE preview (id TEXT PRIMARY KEY, date TEXT, payer TEXT, amount INTEGER)")
+            db.executemany("INSERT INTO preview VALUES (?, ?, ?, ?)", map(astuple, payments))
+            duplicates = {row[0] for row in db.execute("SELECT id FROM preview JOIN payments USING (id)")}
+            db.execute("""
+                INSERT INTO payments (id, date, payer, amount)
+                SELECT id, date, payer, amount FROM preview
+                WHERE id NOT IN (SELECT id FROM payments)
+            """)
+            after = read_snapshot(db, month)
+        finally:
+            db.rollback()
+    prior = {row["property_id"]: row for row in before["statements"]}
+    locked = [row["property_name"] for row in after["statements"]
+              if prior[row["property_id"]]["status"] == "finalized"
+              and prior[row["property_id"]]["revision"] != row["revision"]]
+    by_payment = {pid: row for row in after["ledger"] for pid in row["payment_ids"]}
+    unresolved = {row["id"]: row["reason"] for row in after["unresolved"]}
+    old_balances = {row["id"]: row["balance"] for row in before["ledger"]}
+    counts = dict(matched=0, duplicate=0, unresolved=0, mismatch=0)
+    rows = []
+    for payment in payments:
+        tenant = by_payment.get(payment.id)
+        if payment.id in duplicates:
+            status = "duplicate"
+        elif tenant is None:
+            status = "unresolved"
+        elif tenant["balance"] or tenant["unapplied"]:
+            status = "mismatch"
+        else:
+            status = "matched"
+        counts[status] += 1
+        if len(rows) < 100:
+            rows.append({"id": payment.id, "date": payment.date, "payer": payment.payer,
+                         "amount": payment.amount, "status": status, "reason": unresolved.get(payment.id),
+                         "tenant": tenant["name"] if tenant and status != "duplicate" else None,
+                         "previous_balance": old_balances[tenant["id"]] if tenant and status != "duplicate" else None,
+                         "balance_after": tenant["balance"] if status == "mismatch" else None,
+                         "unapplied_after": tenant["unapplied"] if status == "mismatch" else None})
+    return {"filename": filename, "month": month, "total": len(payments), "rows": rows,
+            "counts": counts, "locked": locked, "can_import": not duplicates and not locked,
+            "token": import_token(before, payments)}

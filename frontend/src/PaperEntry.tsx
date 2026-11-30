@@ -25,8 +25,8 @@ export function PaperEntry({ month, busy, submit }: {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [term, selected, month]);
 
-  return <details className="panel paper-panel">
-    <summary>紙の入金記録を入力</summary>
+  return <section className="panel paper-panel" aria-label="紙明細の手入力">
+    <h2>手入力フォーム</h2>
     {review && selected ? <div className="paper-review">
       <h2>登録内容の確認</h2>
       <p>{selected.property} {selected.room}号室 · {selected.name}</p>
@@ -58,5 +58,5 @@ export function PaperEntry({ month, busy, submit }: {
       </div>}
       <button type="submit" className="primary" disabled={!selected || busy}>入力内容を確認</button>
     </form>}
-  </details>;
+  </section>;
 }

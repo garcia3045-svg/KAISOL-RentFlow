@@ -39,7 +39,15 @@ def normalize_name(value: str) -> str:
 CSV_COLUMNS = ("id", "date", "payer", "amount")
 
 
-def parse_payments_csv(content: bytes, headers: tuple[str, ...] = CSV_COLUMNS) -> list[Payment]:
+BANK_HEADERS = (
+    ("id", "取引ID", "取引番号", "明細番号", "受付番号"),
+    ("date", "入金日", "取引日", "振込日", "日付"),
+    ("payer", "振込名義", "振込依頼人", "振込人名", "振込人", "入金者名", "名義"),
+    ("amount", "金額", "入金額", "振込金額", "お預り金額", "お預かり金額"),
+)
+
+
+def parse_payments_csv(content: bytes, headers: tuple[str, ...] | None = CSV_COLUMNS) -> list[Payment]:
     if len(content) > 2_000_000:
         raise ValueError("CSV exceeds 2 MB")
     decoded = None
@@ -52,6 +60,12 @@ def parse_payments_csv(content: bytes, headers: tuple[str, ...] = CSV_COLUMNS) -
     if decoded is None:
         raise ValueError("CSV encoding must be UTF-8 or CP932")
     rows = csv.DictReader(io.StringIO(decoded))
+    if headers is None:
+        detected = [tuple(field for field in (rows.fieldnames or []) if field.strip() in aliases)
+                    for aliases in BANK_HEADERS]
+        if any(len(matches) != 1 for matches in detected):
+            raise ValueError("CSV columns required: id,date,payer,amount（日本語列名が曖昧な場合は手動で指定してください）")
+        headers = tuple(matches[0] for matches in detected)
     if len(headers) != len(CSV_COLUMNS) or len(set(headers)) != len(CSV_COLUMNS):
         raise ValueError("取り込みに使う4つの列名はそれぞれ異なる必要があります。")
     if not rows.fieldnames or any(rows.fieldnames.count(header) != 1 for header in headers):
@@ -67,7 +81,9 @@ def parse_payments_csv(content: bytes, headers: tuple[str, ...] = CSV_COLUMNS) -
             payer = (row[payer_column] or "").strip()
             amount_text = (row[amount_column] or "").replace(",", "").strip()
             date_value = (row[date_column] or "").strip()
-            date_value = date.fromisoformat(date_value).isoformat()
+            date_value = date.fromisoformat(re.sub(r"^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$",
+                                                lambda match: f"{match[1]}-{int(match[2]):02}-{int(match[3]):02}",
+                                                date_value)).isoformat()
             if not pid or not payer or not re.fullmatch(r"[0-9]+", amount_text):
                 raise ValueError("Missing or invalid payment field")
             amount = int(amount_text)

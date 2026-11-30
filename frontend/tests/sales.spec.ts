@@ -21,27 +21,37 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await login(page, 'accounting');
   await expect(page.getByText('営業デモ · 架空データ')).toBeVisible();
   await expect(page.getByText(/300戸・オーナー30名/)).toBeVisible();
-  await expect(page.getByRole('img', { name: /基準日の入金率/ })).toBeVisible();
+  await expect(page.getByRole('progressbar', { name: '入金率' })).toBeVisible();
   const monthSelect = page.getByLabel('対象月');
   await expect(monthSelect.locator('option')).toHaveCount(3);
   const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
   await expect(monthSelect).toHaveValue(today.slice(0, 7));
   await expect(page.getByText(new RegExp(`基準日 ${today}`))).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const workspace = await page.locator('.workspace-content').boundingBox();
+  const support = await page.getByRole('button', { name: 'サポート', exact: true }).boundingBox();
+  expect(support!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height);
   const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
-  if (images) await page.screenshot({ path: `${images}/sales-${info.project.name}.png`, scale: 'css' });
+  if (images) await page.screenshot({ path: `${images}/ux-${info.project.name}.png`, scale: 'css' });
   if (info.project.name === 'tablet') return;
 
   const index = info.project.name === 'desktop' ? 1 : 2;
   const month = await monthSelect.locator('option').nth(index).getAttribute('value') as string;
   await monthSelect.selectOption(month);
+  await page.getByRole('button', { name: '銀行明細を取り込む' }).click();
+  await expect(page.getByRole('dialog')).toContainText(`対象月 ${month}`);
   const sample = await getDownload(page, () => page.getByRole('link', { name: '対象月のサンプルCSV' }).click());
   expect(sample.suggestedFilename()).toBe(`rentflow-sample-${month}.csv`);
-  await page.getByLabel('CSVを選択').setInputFiles({
+  await page.getByLabel('CSV・Excelを選択').setInputFiles({
     name: sample.suggestedFilename(),
     mimeType: 'text/csv',
     buffer: await readFile(await sample.path()),
   });
+  await expect(page.getByRole('heading', { name: '取り込み前の確認' })).toBeVisible();
+  if (images && info.project.name === 'desktop') {
+    await page.screenshot({ path: `${images}/ux-import-desktop.png`, scale: 'css' });
+  }
+  await page.getByRole('button', { name: '明細を取り込む', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('を登録しました');
   await page.getByRole('searchbox').fill('高橋');
   const matched = page.getByRole('row').filter({ hasText: '高橋' });
@@ -59,8 +69,9 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await logout(page);
   await login(page, 'reviewer');
   await monthSelect.selectOption(month);
-  await page.getByRole('button', { name: '送金明細を開く' }).click();
+  await page.getByRole('button', { name: /^承認待ち/ }).click();
   await page.getByRole('button', { name: '青山レジデンスを承認' }).click();
+  await page.getByLabel('承認待ちのみ').uncheck();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを確定' }).click();
   for (const [name, extension] of [['確定済 PDF出力', 'pdf'], ['確定済 Excel出力', 'xlsx']]) {
@@ -106,6 +117,6 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await expect(inquiry.getByText(/開発タスク #\d+/)).toBeVisible();
   await expect(portal.getByText(/AI、GitHub連携、自動開発は未接続/)).toBeVisible();
   if (images && info.project.name === 'desktop') {
-    await page.screenshot({ path: `${images}/sales-ceo-desktop.png`, scale: 'css' });
+    await page.screenshot({ path: `${images}/ux-ceo-desktop.png`, scale: 'css' });
   }
 });

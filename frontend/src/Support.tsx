@@ -8,6 +8,7 @@ const statuses: Record<string, string> = {
   held: '保留', rejected: '却下', approved: '開発承認済み', development: '開発中（手動記録）',
   qa: 'QA待ち', qa_failed: 'QA不合格', release_review: 'QA合格・リリース判定待ち',
   release_approved: 'リリース可（手動判定）', release_held: 'リリース判定保留',
+  resolved: '解決済み', reopened: '再開', message: '返信',
   completed: 'ポータル完了掲示済み',
 };
 const decisions: Record<string, Record<string, string>> = {
@@ -25,10 +26,15 @@ const impacts = { single: '単一顧客', multiple: '複数顧客', all: '全顧
 type Handoff = { ticket_id: number; product: string; category: string; scope: string; stage: string };
 type Ticket = {
   id: number; product: string; customer?: string; category: keyof typeof categories; topic: keyof typeof topics; description: string;
-  status: string; parent_status?: string; faq: string;
+  status: string; parent_status?: string; resolved: boolean;
+  messages: { author_type: 'customer' | 'staff' | 'guide'; content: string; created: string }[];
   proposal?: string; priority?: keyof typeof priorities; risk?: keyof typeof priorities; impact?: keyof typeof impacts;
   effort?: number; history: { status: string; actor?: string; created: string }[];
 };
+
+const jst = (value: string) => new Date(value.replace(' ', 'T') + 'Z')
+  .toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+const authors = { customer: 'お客様', staff: 'サポート担当', guide: 'FAQ・受付案内' };
 
 function Options({ entries }: { entries: Record<string, string> }) {
   return <>{Object.entries(entries).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</>;
@@ -66,8 +72,7 @@ export function Support({ account }: { account: Account }) {
   const [open, setOpen] = useState(false);
   const [consoleMode, setConsoleMode] = useState(false);
   const [tickets, setTickets] = useState<Ticket[]>([]);
-  const [faq, setFaq] = useState<Record<string, string>>({});
-  const [topic, setTopic] = useState('import');
+  const [resolvedFilter, setResolvedFilter] = useState('all');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -75,11 +80,7 @@ export function Support({ account }: { account: Account }) {
   const staff = account.role === 'admin' || account.role === 'support';
   useEffect(() => {
     if (!open) return;
-    void Promise.all([
-      request<Ticket[]>('/api/support/tickets'),
-      request<{ products: { rentflow: Record<string, string> } }>('/api/support/catalog'),
-    ]).then(([items, catalog]) => { setTickets(items); setFaq(catalog.products.rentflow); })
-      .catch(cause => setError(cause.message));
+    void request<Ticket[]>('/api/support/tickets').then(setTickets).catch(cause => setError(cause.message));
   }, [open]);
   async function submit(path: string, body: object) {
     setBusy(true); setError(''); setMessage('');
@@ -93,9 +94,12 @@ export function Support({ account }: { account: Account }) {
       return false;
     } finally { setBusy(false); }
   }
-  const displayed = consoleMode ? tickets : tickets.filter(ticket => !ticket.customer || ticket.customer === account.username);
+  const displayed = tickets.filter(ticket =>
+    (consoleMode || !ticket.customer || ticket.customer === account.username)
+    && (resolvedFilter === 'all' || ticket.resolved === (resolvedFilter === 'resolved')));
+
   return <>
-    <button className="primary support-launch" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <button className="primary support-launch" aria-expanded={open} onClick={() => { if (open) setConsoleMode(false); setOpen(!open); }}>
       {open ? 'サポートを閉じる' : 'サポート'}
     </button>
     {open && <section className={`support-window ${consoleMode ? 'support-console' : ''}`} aria-label="KAISOL サポート">
@@ -112,8 +116,7 @@ export function Support({ account }: { account: Account }) {
         if (await submit('/api/support/tickets', { ...values, product: 'rentflow' })) form.reset();
       }}>
         <label>問い合わせ種別<select name="category"><Options entries={categories} /></select></label>
-        <label>分野<select name="topic" value={topic} onChange={event => setTopic(event.target.value)}><Options entries={topics} /></select></label>
-        {faq[topic] && <p className="support-faq support-wide">{faq[topic]}</p>}
+        <label>分野<select name="topic"><Options entries={topics} /></select></label>
         <label className="support-wide">内容（架空データのみ）<textarea name="description" required maxLength={1000} /></label>
         <button className="primary" disabled={busy}>問い合わせを送信</button>
       </form>}
@@ -122,13 +125,30 @@ export function Support({ account }: { account: Account }) {
         <div>保留 <strong>{tickets.filter(ticket => ticket.status === 'held').length}</strong></div>
         <div>QA・判定待ち <strong>{tickets.filter(ticket => ['qa', 'release_review'].includes(ticket.status)).length}</strong></div>
       </div>}
-      <h3>{consoleMode ? '案件一覧' : '問い合わせ履歴'}</h3>
+      <div className="toolbar"><h3>{consoleMode ? '案件一覧' : '問い合わせ履歴'}</h3>
+        <label>解決状況 <select aria-label="解決状況" value={resolvedFilter} onChange={event => setResolvedFilter(event.target.value)}>
+          <option value="all">すべて</option><option value="unresolved">未解決</option><option value="resolved">解決済み</option>
+        </select></label>
+      </div>
       {!displayed.length && <p>問い合わせはありません。</p>}
       {displayed.map(ticket => <details key={ticket.id} className="support-ticket">
-        <summary>#{ticket.id} · {ticket.product} · {categories[ticket.category]} · {statuses[ticket.parent_status ?? ticket.status]}</summary>
-        <p>{ticket.description}</p>
+        <summary>#{ticket.id} · {ticket.product} · {categories[ticket.category]} · {statuses[ticket.parent_status ?? ticket.status]} · {ticket.resolved ? '解決済み' : '未解決'}</summary>
+        <ol className="chat-thread" aria-label="会話履歴">{ticket.messages.map((item, index) =>
+          <li key={index} className={`chat-message chat-${item.author_type}`}>
+            <small>{authors[item.author_type]} · {jst(item.created)} JST</small><p>{item.content}</p>
+          </li>)}</ol>
         {!consoleMode && (ticket.parent_status ?? ticket.status) === 'completed' && <p className="success">この案件の対応が完了しました。</p>}
-        <p className="support-faq">{ticket.faq}</p>
+        {!ticket.resolved && <form className="support-form" onSubmit={async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const content = new FormData(form).get('content');
+          if (await submit(`/api/support/tickets/${ticket.id}/conversation`, { content, staff_view: consoleMode })) form.reset();
+        }}>
+          <label className="support-wide">返信（架空データのみ）<textarea name="content" required maxLength={1000} /></label>
+          <button className="primary" disabled={busy}>返信を送信</button>
+        </form>}
+        <button disabled={busy} onClick={() => void submit(`/api/support/tickets/${ticket.id}/conversation`,
+          { resolved: !ticket.resolved, staff_view: consoleMode })}>{ticket.resolved ? '問い合わせを再開' : '解決済みにする'}</button>
         {consoleMode && ticket.proposal && <div><strong>改善提案</strong><p>{ticket.proposal}</p>
           <p>優先度 {ticket.priority && priorities[ticket.priority]} · 影響 {ticket.impact && impacts[ticket.impact]} · リスク {ticket.risk && priorities[ticket.risk]} · {ticket.effort} 時間</p>
         </div>}
@@ -149,7 +169,7 @@ export function Support({ account }: { account: Account }) {
             開発タスク #{handoff.ticket_id} · {handoff.product} · {topics[handoff.scope as keyof typeof topics]} · {statuses[handoff.stage]}
           </p>}
         </>}
-        <ul>{ticket.history.map((event, index) => <li key={index}>{statuses[event.status]} · {event.created}{consoleMode && event.actor && ` · ${event.actor}`}</li>)}</ul>
+        {consoleMode && <ul>{ticket.history.map((event, index) => <li key={index}>{statuses[event.status]} · {jst(event.created)} JST{consoleMode && event.actor && ` · ${event.actor}`}</li>)}</ul>}
       </details>)}
     </section>}
   </>;

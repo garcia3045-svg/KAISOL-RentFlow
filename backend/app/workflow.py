@@ -89,11 +89,18 @@ def decorate(db, result, payments):
             daily[int(payment.date[-2:]) - 1] += applied
             remaining -= applied
     result["daily_collected"] = daily
-    result["contacts"] = event_groups(db, "contact_audit", "unit_id", month)
+    contacts = {}
+    for row in db.execute("""
+        SELECT a.*, d.next_date, COALESCE(d.note, '') AS note
+        FROM contact_audit a LEFT JOIN contact_details d ON d.audit_id=a.id
+        WHERE a.month=? ORDER BY a.id DESC
+    """, (month,)):
+        contacts.setdefault(row["unit_id"], []).append(dict(row))
+    result["contacts"] = contacts
     result["approval_pending"] = sum(row["status"] == "pending" for row in result["statements"])
 
 
-def invalidate(db, result, import_id):
+def invalidate(db, result, import_id, *, reason="import", actor="system"):
     month = result["month"]
     current = states(db, month)
     for statement in result["statements"]:
@@ -103,15 +110,15 @@ def invalidate(db, result, import_id):
         if previous is None or previous["revision"] == revision:
             continue
         if previous["status"] == "finalized":
-            raise Conflict("確定済み明細に影響するため、CSV全体を登録できません。")
+            raise Conflict("確定済み明細に影響するため、この変更は保存できません。")
         db.execute("""
             UPDATE statement_workflow SET status = 'draft', revision = ?
             WHERE month = ? AND property_id = ?
         """, (revision, month, property_id))
-        audit(db, month, property_id, previous["status"], "draft", "system", f"import:{import_id}", revision)
+        audit(db, month, property_id, previous["status"], "draft", actor, f"{reason}:{import_id}", revision)
 
 
-def transition(db, result, action, actor, revisions):
+def transition(db, result, action, actor, revisions, versions=None):
     previous, status = TRANSITIONS[action]
     month = result["month"]
     selected = [row for row in result["statements"] if row["property_id"] in revisions]
@@ -120,6 +127,13 @@ def transition(db, result, action, actor, revisions):
         for row in selected
     ):
         raise Conflict("明細の状態または入金データが変わりました。最新の明細を確認してください。")
+    if versions is not None and (
+        versions.keys() != revisions.keys() or any(
+            versions[row["property_id"]] != (row["history"][0]["id"] if row["history"] else 0)
+            for row in selected
+        )
+    ):
+        raise Conflict("承認履歴が更新されました。最新の明細を確認してください。")
     for row in selected:
         property_id = row["property_id"]
         revision = row["revision"]

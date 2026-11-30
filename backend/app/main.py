@@ -241,10 +241,14 @@ def export_statements(month: str, extension: str):
 class StatementAction(BaseModel):
     action: Literal["submit", "approve", "finalize"]
     revisions: dict[str, str] = Field(min_length=1, max_length=100)
+    versions: dict[str, int] | None = Field(default=None, max_length=100)
 
 
 class ContactAction(BaseModel):
     contacted: bool
+    next_date: date | None = None
+    note: str | None = Field(default=None, max_length=500)
+    version: int | None = Field(default=None, ge=0)
 
 
 @app.post("/api/months/{month}/statement-actions")
@@ -254,7 +258,7 @@ def statement_action(month: str, body: StatementAction, account=Depends(ledger_r
         raise HTTPException(403, "この明細操作を行う権限がありません。")
     check_month(month)
     try:
-        return storage.change_statements(month, body.action, account["username"], body.revisions)
+        return storage.change_statements(month, body.action, account["username"], body.revisions, body.versions)
     except workflow.Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -263,7 +267,8 @@ def statement_action(month: str, body: StatementAction, account=Depends(ledger_r
 def contact_action(month: str, unit_id: str, body: ContactAction, account=Depends(ledger_writer)):
     check_month(month)
     try:
-        return storage.record_contact(month, unit_id, account["username"], body.contacted)
+        return storage.record_contact(month, unit_id, account["username"], body.contacted,
+                                      body.note, body.next_date.isoformat() if body.next_date else None, body.version)
     except workflow.Conflict as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -358,6 +363,57 @@ def sample_csv(month: str):
     check_month(month)
     return Response(sales.sample_csv(month), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="rentflow-sample-{month}.csv"'})
+
+
+class ReviewAction(BaseModel):
+    payment_id: str = Field(min_length=1, max_length=512)
+    version: int = Field(ge=0)
+    action: Literal["matched", "held", "excluded", "pending"]
+    unit_id: str | None = Field(default=None, max_length=100)
+    reason: str = Field(min_length=1, max_length=500)
+    register_alias: bool = False
+
+
+@app.post("/api/months/{month}/payment-review")
+def payment_review(month: str, body: ReviewAction, account=Depends(ledger_writer)):
+    check_month(month)
+    try:
+        return storage.review_payment(month, account["username"], body)
+    except workflow.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+class TicketMessage(BaseModel):
+    staff_view: bool = False
+    content: str | None = Field(default=None, max_length=1000)
+    resolved: bool | None = None
+
+
+@app.post("/api/support/tickets/{ticket_id}/conversation")
+def ticket_conversation(ticket_id: int, body: TicketMessage, account=Depends(any_account)):
+    staff = body.staff_view and account["role"] in {"support", "admin"}
+    if body.staff_view and not staff:
+        raise HTTPException(403, "管理画面の権限がありません。")
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            cs.converse(db, account["username"], ticket_id, staff, content=body.content, resolved=body.resolved)
+        except cs.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    return support_tickets(account)
+
+
+@app.get("/api/months/{month}/operations-sample.csv", dependencies=[Depends(ledger_reader)])
+def operations_sample(month: str):
+    check_month(month)
+    if not sales.demo_date():
+        raise HTTPException(404, "営業デモで利用できます。")
+    return Response(sales.operations_csv(month), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="rentflow-operations-{month}.csv"'})
 
 
 if static_dir := os.environ.get("RENTFLOW_STATIC_DIR"):

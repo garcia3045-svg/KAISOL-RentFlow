@@ -4,8 +4,8 @@ import { request } from './api';
 type Candidate = { id: string; name: string; room: string; property: string };
 export type PaperPayment = { reference: string; received: string; amount: number; unit_id: string };
 
-export function PaperEntry({ month, busy, submit }: {
-  month: string; busy: boolean; submit: (payment: PaperPayment) => Promise<boolean>;
+export function PaperEntry({ month, busy, submit, onDirty }: {
+  month: string; busy: boolean; onDirty: (dirty: boolean) => void; submit: (payment: PaperPayment) => Promise<boolean>;
 }) {
   const [term, setTerm] = useState('');
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -25,6 +25,10 @@ export function PaperEntry({ month, busy, submit }: {
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [term, selected, month]);
 
+  useEffect(() => {
+    onDirty(Boolean(term || reference || amount || selected || received !== month + '-01'));
+  }, [onDirty, term, reference, amount, selected, received, month]);
+
   return <section className="panel paper-panel" aria-label="紙明細の手入力">
     <h2>手入力フォーム</h2>
     {review && selected ? <div className="paper-review">
@@ -35,7 +39,7 @@ export function PaperEntry({ month, busy, submit }: {
         <button disabled={busy} onClick={() => setReview(false)}>修正する</button>
         <button disabled={busy} className="primary" onClick={async () => {
           if (await submit({ reference, received, amount: Number(amount), unit_id: selected.id })) {
-            setReview(false); setSelected(null); setTerm(''); setCandidates([]); setReference(''); setAmount('');
+            setReview(false); setSelected(null); setTerm(''); setCandidates([]); setReference(''); setAmount(''); setReceived(month + '-01');
           }
         }}>入金を登録</button>
       </div>

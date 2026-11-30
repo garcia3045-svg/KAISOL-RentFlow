@@ -33,7 +33,17 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   expect(support!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height);
   const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
   if (images) await page.screenshot({ path: `${images}/operations-${info.project.name}.png`, scale: 'css' });
-  if (info.project.name === 'tablet') return;
+  if (info.project.name === 'tablet') {
+    await monthSelect.selectOption(await monthSelect.locator('option').nth(1).getAttribute('value') as string);
+    await page.getByRole('button', { name: 'オーナー送金', exact: true }).click();
+    await page.getByRole('button', { name: 'オーナー向け明細書', exact: true }).click();
+    await page.getByRole('button', { name: /D30.*の明細書を開く/ }).click();
+    await page.getByRole('button', { name: '明細書をプレビュー' }).click();
+    const preview = page.getByRole('article', { name: 'オーナー向けプレビュー' });
+    await expect(preview.getByRole('heading', { name: '賃料送金明細書' })).toBeVisible();
+    if (images) await preview.screenshot({ path: `${images}/owner-document-tablet.png`, scale: 'css' });
+    return;
+  }
 
   const index = info.project.name === 'desktop' ? 1 : 2;
   const month = await monthSelect.locator('option').nth(index).getAttribute('value') as string;
@@ -108,6 +118,21 @@ test('walks the sales presentation from bank reconciliation to an approved devel
     const file = await getDownload(page, () => page.getByRole('link', { name }).click());
     expect(file.suggestedFilename()).toBe(`owner-statements-${month}.${extension}`);
   }
+
+  await page.getByRole('button', { name: 'オーナー向け明細書', exact: true }).click();
+  await expect(page.getByRole('link', { name: '確定済 PDF出力' })).toHaveCount(0);
+  await page.getByRole('button', { name: '青山不動産株式会社（A）の明細書を開く' }).click();
+  await page.getByRole('button', { name: '明細書をプレビュー' }).click();
+  const preview = page.getByRole('article', { name: 'オーナー向けプレビュー' });
+  await expect(preview.getByRole('heading', { name: '賃料送金明細書' })).toBeVisible();
+  await expect(preview.getByRole('heading', { name: '青山レジデンス' })).toBeVisible();
+  await expect(preview.getByRole('heading', { name: '桜ハイツ' })).toHaveCount(0);
+  const letter = await getDownload(page, () => preview.getByRole('link', { name: '個別PDF出力' }).click());
+  await page.getByRole('checkbox', { name: '青山不動産株式会社（A）の明細書を選択' }).check();
+  const archive = await getDownload(page, () => page.getByRole('link', { name: '選択分 Excel ZIP' }).click());
+  expect(archive.suggestedFilename()).toBe(`rentflow-owners-${month}-xlsx.zip`);
+  expect(letter.suggestedFilename()).toMatch(/^RF-\d{6}-[a-f0-9]+\.pdf$/);
+  if (images) await preview.screenshot({ path: `${images}/owner-document-${info.project.name}.png`, scale: 'css' });
 
   const description = `架空の改善要望：月別の確認通知（${info.project.name}）`;
   await page.getByRole('button', { name: 'サポート', exact: true }).click();

@@ -235,3 +235,34 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
 .chat-message p{margin:3px 0;color:#19394e;white-space:pre-wrap}
 .chat-message small{font-size:10px}
 @media(max-width:580px){.operations-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.operations-metrics strong{font-size:16px}.statements-metrics article:first-child{grid-column:1/-1}}
+
+/* Owner documents */
+.owner-tabs{margin-bottom:14px;padding-bottom:10px;border-bottom:1px solid #dce7ed}
+.owner-tabs button[aria-pressed=true]{background:#e2f2ed;border-color:#87bfb1;color:#075c4e}
+.owner-delivery,.owner-settings-form{padding:12px 15px;margin:12px 0;background:#f2f7fa;border:1px solid #dce8ee;border-radius:11px}
+.owner-delivery h3{margin:0}
+.owner-preview{max-width:850px;margin:18px auto;padding:clamp(14px,3vw,28px);border:1px solid #cfdee7;border-radius:12px;background:#fff}
+.owner-letterhead{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere}
+.owner-letterhead img,.settings-logo{width:58px;height:48px;object-fit:contain}
+.owner-preview h3{font-size:clamp(21px,3vw,30px);margin:.7em 0 .25em}
+.owner-net{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#142b40;color:white;padding:12px 15px;border-radius:9px}
+.owner-net strong{font-size:clamp(21px,4vw,36px);white-space:nowrap;font-variant-numeric:tabular-nums}
+.owner-totals{display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));gap:8px;margin:10px 0}
+.owner-totals div{padding:8px;background:#f0f6f8;border-radius:6px}
+.owner-totals dd{margin:3px 0 0;font-weight:700}
+.owner-totals dt{font-size:12px;color:#395869}
+.owner-property,.owner-notes{border-top:1px solid #dce8ee;padding-top:9px}
+.owner-property h4{margin:0;color:#076458}
+.owner-preview p,.owner-property li{overflow-wrap:anywhere}
+.owner-settings-form{display:grid;gap:12px}
+.owner-settings-form h3,.owner-settings-form p{margin:0}
+.owner-settings-form label:not(.check-label){display:grid;gap:4px;font-size:13px}
+.owner-settings-form input:not([type=checkbox]),.owner-settings-form select,.owner-settings-form textarea,
+.owner-delivery input[type=email]{min-height:36px;min-width:0;border:1px solid #c9dce5;border-radius:6px;padding:6px 8px;font:inherit;background:white;color:#142b40}
+.owner-settings-form>button{justify-self:start}
+.adjustment{padding:8px;border:1px solid #d1e2e9;border-radius:7px;align-items:end}
+.document-history li{margin:.4rem 0}
+.document-history button{margin-left:8px}
+.document-settings pre{white-space:pre-wrap;overflow-wrap:anywhere}
+@media(max-width:800px){.workbench:has(.document-settings) nav,.workbench:has([title="管理会社設定"]) nav{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:480px){.owner-net{align-items:flex-start;flex-direction:column}}

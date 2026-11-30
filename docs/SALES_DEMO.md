@@ -57,3 +57,5 @@ FAQは登録済みの案内文です。AIモデル、GitHub Issue連携、自動
 以前からある営業デモDBを使用している場合、同姓同名の契約と承認状態のサンプルを揃えるには、バックアップ後に [初期化](WINDOWS.md#バックアップ初期化復旧) します。
 
 [入金管理](screenshots/operations-desktop.png) · [滞納者一覧](screenshots/operations-delinquency.png) · [オーナー送金](screenshots/operations-owner.png) · [照合要確認](screenshots/operations-reconciliation.png) · [取り込み履歴](screenshots/operations-import-history.png)
+
+オーナー単位で個別明細書を確認・発行する場合は [オーナー向け賃料送金明細書](OWNER_STATEMENTS.md) を参照してください。

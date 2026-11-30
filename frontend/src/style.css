@@ -20,3 +20,40 @@ button,.button,select,input[type=search]{min-height:42px}
 .success{padding:12px;border-radius:9px;color:#08765a;background:#e5f5ee}
 @media(max-width:800px){aside nav{margin-top:15px}.collection progress{order:3;flex-basis:100%}.actions input[type=search]{width:100%}.toolbar .actions{flex-basis:100%}}
 @media(max-width:420px){.metrics h2{font-size:clamp(16px,5.5vw,23px)}.metrics article{padding:12px}}
+
+.overview-grid{display:grid;grid-template-columns:minmax(0,3fr) minmax(185px,1fr);gap:16px;margin-bottom:22px}
+.collection-chart{display:block;margin:0}
+.chart-heading,.chart-axis{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.chart-heading strong{font-size:17px}
+.chart-bars{height:116px;display:flex;align-items:flex-end;gap:clamp(2px,.4vw,6px);margin:14px 0 6px;padding:0 2px;background:repeating-linear-gradient(to top,#e4ebf1 0 1px,transparent 1px 25%);border-top:1px solid #e4ebf1}
+.chart-bars span{flex:1;min-width:0;background:linear-gradient(#1b9e89,#087e70);border-radius:3px 3px 0 0}
+.chart-axis{color:var(--muted);font-size:11px}
+.approval-card{display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:12px;border-radius:14px;padding:22px;background:#142b40;color:white}
+.approval-card strong{font-size:36px;font-variant-numeric:tabular-nums}
+.approval-card small{color:#b7c8d8;font-size:14px}
+.approval-card button{color:#d6f6ee;background:#234457;border-color:#3a596a}
+.approval-card button:hover{background:#30596b}
+.approval-toolbar{padding:12px 0;border-top:1px solid var(--line)}
+.warning{padding:12px;border-radius:8px;color:#714900;background:#fff4d9}
+.warning-text{color:#714900}
+.audit summary{cursor:pointer;color:#316372;margin-top:6px}
+.audit ul{padding-left:18px;white-space:normal;min-width:14em;font-size:12px;color:var(--muted)}
+th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
+.workflow-pending{color:#714900;background:#fff4d9}
+.workflow-approved{color:#1f5576;background:#e8f1f8}
+.workflow-finalized{color:#08765a;background:#e5f5ee}
+@media(max-width:650px){.overview-grid{grid-template-columns:minmax(0,1fr);gap:10px}.approval-card{padding:16px;display:grid;grid-template-columns:1fr auto;align-items:center}.approval-card button{grid-column:1/-1}.collection-chart{padding:16px}.header-controls{width:100%;justify-content:space-between}.chart-bars{height:85px}}
+.csv-mapping summary{cursor:pointer;font-size:12px;color:#316372}
+.csv-mapping .actions{margin-top:10px}
+.csv-mapping label input{width:108px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink)}
+@media(max-width:650px){
+  .approval-table table,.approval-table tbody{display:block;white-space:normal}
+  .approval-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .approval-table tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px;padding:14px 4px;border-top:1px solid var(--line)}
+  .approval-table tbody th,.approval-table tbody td{min-width:0;padding:0;border:0}
+  .approval-table tbody td:first-child{grid-column:3;grid-row:1;justify-self:end}
+  .approval-table tbody th{grid-column:1/3;grid-row:1}
+  .approval-table td[data-title]{font-size:12px}
+  .approval-table td[data-title]::before{content:attr(data-title);display:block;color:var(--muted);font-size:10px;margin-bottom:4px}
+  .approval-table tbody td:last-child{grid-column:1/-1}
+}

@@ -29,7 +29,7 @@ def excel(month, statements):
     sheet.append([f"オーナー送金明細  {month}"])
     sheet.merge_cells("A1:E1")
     sheet["A1"].font = Font(size=16, bold=True, color=NAVY)
-    sheet.append(["架空データ / 送金予定額"])
+    sheet.append(["架空データ / 確定済み送金予定額"])
     sheet.append(HEADERS)
     for row in statement_rows(statements):
         sheet.append(row)
@@ -50,7 +50,7 @@ def excel(month, statements):
 
 def pdf(month, statements):
     output = BytesIO()
-    title = Table([[f"オーナー送金明細   {month}"], ["架空データ / 送金予定額"]], colWidths=[480])
+    title = Table([[f"オーナー送金明細   {month}"], ["架空データ / 確定済み送金予定額"]], colWidths=[480])
     title.setStyle(TableStyle([
         ("FONTNAME", (0, 0), (-1, -1), JP_FONT),
         ("FONTSIZE", (0, 0), (0, 0), 18),

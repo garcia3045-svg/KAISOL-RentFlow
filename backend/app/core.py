@@ -36,7 +36,10 @@ class Property:
 def normalize_name(value: str) -> str:
     return re.sub(r"[\s　・･._-]", "", value).casefold()
 
-def parse_payments_csv(content: bytes) -> list[Payment]:
+CSV_COLUMNS = ("id", "date", "payer", "amount")
+
+
+def parse_payments_csv(content: bytes, headers: tuple[str, ...] = CSV_COLUMNS) -> list[Payment]:
     if len(content) > 2_000_000:
         raise ValueError("CSV exceeds 2 MB")
     decoded = None
@@ -49,18 +52,21 @@ def parse_payments_csv(content: bytes) -> list[Payment]:
     if decoded is None:
         raise ValueError("CSV encoding must be UTF-8 or CP932")
     rows = csv.DictReader(io.StringIO(decoded))
-    if not rows.fieldnames or not {"id", "date", "payer", "amount"}.issubset(rows.fieldnames):
-        raise ValueError("CSV columns required: id,date,payer,amount")
+    if len(headers) != len(CSV_COLUMNS) or len(set(headers)) != len(CSV_COLUMNS):
+        raise ValueError("取り込みに使う4つの列名はそれぞれ異なる必要があります。")
+    if not rows.fieldnames or any(rows.fieldnames.count(header) != 1 for header in headers):
+        raise ValueError(f"CSV columns required: {','.join(headers)}")
+    id_column, date_column, payer_column, amount_column = headers
     payments = []
     ids = set()
     for row in rows:
         if len(payments) >= 10000:
             raise ValueError("Too many rows")
         try:
-            pid = (row["id"] or "").strip()
-            payer = (row["payer"] or "").strip()
-            amount_text = (row["amount"] or "").replace(",", "").strip()
-            date_value = (row["date"] or "").strip()
+            pid = (row[id_column] or "").strip()
+            payer = (row[payer_column] or "").strip()
+            amount_text = (row[amount_column] or "").replace(",", "").strip()
+            date_value = (row[date_column] or "").strip()
             date_value = date.fromisoformat(date_value).isoformat()
             if not pid or not payer or not re.fullmatch(r"[0-9]+", amount_text):
                 raise ValueError("Missing or invalid payment field")

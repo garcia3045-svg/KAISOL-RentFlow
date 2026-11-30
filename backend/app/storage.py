@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from . import workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
@@ -55,7 +56,7 @@ def connect():
 
 def initialize():
     with connect() as db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA + workflow.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         if db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
             return
@@ -96,45 +97,50 @@ def initialize():
         db.executemany("INSERT INTO payments VALUES (?, ?, ?, ?, NULL)", map(astuple, seed))
 
 
-def snapshot(month: str) -> dict:
+def read_snapshot(db, month: str) -> dict:
     year, number = map(int, month.split("-"))
     end = date(year, number, monthrange(year, number)[1]).isoformat()
     start = f"{month}-01"
+    properties = [
+        Property(row["id"], row["name"], row["owner_name"], row["fee_rate"])
+        for row in db.execute("""
+            SELECT p.*, o.name AS owner_name FROM properties p JOIN owners o ON p.owner_id = o.id
+            ORDER BY p.id
+        """)
+    ]
+    tenants = [
+        Tenant(row["id"], row["property_id"], row["property_name"], row["room"],
+               row["name"], row["amount"], row["due_date"], (row["alias"],), row["phone"])
+        for row in db.execute("""
+            SELECT u.*, r.amount, r.due_date, p.name AS property_name
+            FROM receivables r JOIN units u ON r.unit_id = u.id
+            JOIN properties p ON u.property_id = p.id WHERE r.month = ?
+            ORDER BY u.property_id, u.room
+        """, (month,))
+    ]
+    payments = [
+        Payment(*row) for row in db.execute("""
+            SELECT id, date, payer, amount FROM payments
+            WHERE date BETWEEN ? AND ? ORDER BY date, id
+        """, (start, end))
+    ]
+    result = reconcile(tenants, payments, properties, end)
+    result["month"] = month
+    result["portfolio"] = {
+        "units": len(tenants),
+        "owners": db.execute("SELECT COUNT(*) FROM owners").fetchone()[0],
+    }
+    result["imports"] = [dict(row) for row in db.execute("""
+        SELECT * FROM import_log WHERE month = ? ORDER BY id DESC LIMIT 100
+    """, (month,))]
+    workflow.decorate(db, result, payments)
+    return result
+
+
+def snapshot(month: str) -> dict:
     with connect() as db:
         db.execute("BEGIN")
-        properties = [
-            Property(row["id"], row["name"], row["owner_name"], row["fee_rate"])
-            for row in db.execute("""
-                SELECT p.*, o.name AS owner_name FROM properties p JOIN owners o ON p.owner_id = o.id
-                ORDER BY p.id
-            """)
-        ]
-        tenants = [
-            Tenant(row["id"], row["property_id"], row["property_name"], row["room"],
-                   row["name"], row["amount"], row["due_date"], (row["alias"],), row["phone"])
-            for row in db.execute("""
-                SELECT u.*, r.amount, r.due_date, p.name AS property_name
-                FROM receivables r JOIN units u ON r.unit_id = u.id
-                JOIN properties p ON u.property_id = p.id WHERE r.month = ?
-                ORDER BY u.property_id, u.room
-            """, (month,))
-        ]
-        payments = [
-            Payment(*row) for row in db.execute("""
-                SELECT id, date, payer, amount FROM payments
-                WHERE date BETWEEN ? AND ? ORDER BY date, id
-            """, (start, end))
-        ]
-        result = reconcile(tenants, payments, properties, end)
-        result["month"] = month
-        result["portfolio"] = {
-            "units": len(tenants),
-            "owners": db.execute("SELECT COUNT(*) FROM owners").fetchone()[0],
-        }
-        result["imports"] = [dict(row) for row in db.execute("""
-            SELECT * FROM import_log WHERE month = ? ORDER BY id DESC LIMIT 100
-        """, (month,))]
-    return result
+        return read_snapshot(db, month)
 
 
 def record_import(month: str, filename: str, payments: list[Payment], error: str = "") -> tuple[str, str]:
@@ -160,5 +166,36 @@ def record_import(month: str, filename: str, payments: list[Payment], error: str
             VALUES (?, ?, ?, ?, ?)
         """, (filename, month, status, len(payments), error))
         if status == "accepted":
+            db.execute("SAVEPOINT batch")
             db.execute("INSERT INTO payments SELECT id, date, payer, amount, ? FROM incoming", (event.lastrowid,))
+            try:
+                workflow.invalidate(db, read_snapshot(db, month), event.lastrowid)
+            except workflow.Conflict as exc:
+                db.execute("ROLLBACK TO batch")
+                status, error = "rejected", str(exc)
+                db.execute("UPDATE import_log SET status = ?, detail = ? WHERE id = ?",
+                           (status, error, event.lastrowid))
+            db.execute("RELEASE batch")
     return status, error
+
+
+def change_statements(month, action, actor, revisions):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        workflow.transition(db, read_snapshot(db, month), action, actor, revisions)
+        return read_snapshot(db, month)
+
+
+def record_contact(month, unit_id, actor, contacted):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        result = read_snapshot(db, month)
+        if unit_id not in {row["id"] for row in result["delinquents"]}:
+            raise workflow.Conflict("選択した契約はこの月の滞納一覧にありません。")
+        history = result["contacts"].get(unit_id, [])
+        if not history or bool(history[0]["contacted"]) != contacted:
+            db.execute("""
+                INSERT INTO contact_audit (month, unit_id, contacted, actor)
+                VALUES (?, ?, ?, ?)
+            """, (month, unit_id, contacted, actor))
+        return read_snapshot(db, month)

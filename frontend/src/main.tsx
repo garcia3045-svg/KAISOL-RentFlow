@@ -4,6 +4,7 @@ import './style.css';
 import { BankImport } from './BankImport';
 import { BrandMark, Icon } from './Icons';
 import { type Account, post, request, roles } from './api';
+import { DocumentSettings, OwnerDocuments } from './OwnerDocuments';
 import { PaperEntry, type PaperPayment } from './PaperEntry';
 import { PaymentReview, type ReviewCase } from './PaymentReview';
 import { Support } from './Support';
@@ -18,7 +19,7 @@ type Audit = { id: number; actor: string; created_at: string };
 type Contact = Audit & { contacted: 0 | 1; next_date: string | null; note: string };
 type ContactUpdate = { contacted: boolean; next_date?: string | null; note?: string; version?: number };
 type Statement = {
-  property_id: string; property_name: string; owner: string; collected: number; fee: number; net: number;
+  property_id: string; property_name: string; owner_id: string; owner: string; collected: number; fee: number; net: number;
   unapplied: number; status: StatementStatus; revision: string;
   history: (Audit & { previous_status: StatementStatus; status: StatementStatus; reason: string })[];
 };
@@ -41,6 +42,7 @@ const tabs = {
   owner: ['オーナー送金', 'オーナー送金予定'],
   unknown: ['照合要確認', '照合要確認'],
   imports: ['取り込み履歴', 'CSV取り込み履歴'],
+  settings: ['管理会社設定', '明細書・収支設定'],
 } as const;
 type Tab = keyof typeof tabs;
 type LedgerTab = 'ledger' | 'late';
@@ -334,7 +336,7 @@ function Statements({ data, busy, role, pendingOnly, onAction }: {
             {!!row.history.length && <details className="audit"><summary>変更履歴</summary>
               <ul>{row.history.map(event => <li key={event.id}>
                 {statusLabels[event.previous_status]} → {statusLabels[event.status]} · {(actorLabels[event.actor] ?? event.actor)} · {jst(event.created_at)}
-                {event.reason.includes(':') && `（再承認・${event.reason.startsWith('review:') ? '手動照合' : '取り込み'} #${event.reason.split(':')[1]}）`}
+                {event.reason.includes(':') && `（再承認・${event.reason.startsWith('review:') ? '手動照合' : event.reason.startsWith('finance:') ? '収支・手数料' : '取り込み'} #${event.reason.split(':')[1]}）`}
               </li>)}</ul>
             </details>}</td>
           </tr>;
@@ -375,6 +377,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [workspaceFilter, setWorkspaceFilter] = useState(false);
+  const [ownerView, setOwnerView] = useState<'internal' | 'document'>('internal');
   const [navigation, setNavigation] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -395,6 +398,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     resetForms();
     setError(''); setNotice('');
     setTab(next);
+    setOwnerView('internal');
     setWorkspaceFilter(filtered);
     setNavigation(value => value + 1);
     main.current?.closest('.workspace-content')?.scrollTo({ top: 0 });
@@ -475,9 +479,9 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
       </div></div><button className="rail-toggle" aria-label={collapsed ? 'メニューを展開' : 'メニューを折りたたむ'}
         aria-expanded={!collapsed} aria-controls="workspace-nav" onClick={() => setCollapsed(!collapsed)}><Icon name="menu" /></button></div>
       <nav id="workspace-nav" aria-label="賃貸管理">
-        {(Object.keys(tabs) as Tab[]).map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
+        {(Object.keys(tabs) as Tab[]).filter(id => id !== 'settings' || account.role === 'admin').map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
           aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} disabled={busy} onClick={() => go(id)}>
-          <Icon name={id} /><span>{tabs[id][0]}</span>
+          <Icon name={id === 'settings' ? 'menu' : id} /><span>{tabs[id][0]}</span>
         </button>)}
       </nav>
       <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
@@ -513,7 +517,14 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
         <section className="panel work-panel">
           {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
-          {tab === 'owner' && <Statements key={data.month + navigation} data={data} busy={busy} role={account.role} pendingOnly={workspaceFilter}
+          {tab === 'owner' && <div className="actions owner-tabs" aria-label="送金明細の出力区分">
+            {([['internal', '社内管理用一覧'], ['document', 'オーナー向け明細書']] as const).map(([id, label]) =>
+              <button key={id} aria-pressed={ownerView === id} disabled={busy}
+                onClick={() => { if (ownerView !== id && mayLeave()) { setDirty(false); setOwnerView(id); } }}>{label}</button>)}
+          </div>}
+          {tab === 'owner' && ownerView === 'document'
+            && <OwnerDocuments key={data.month} month={data.month} role={account.role} onDirty={setDirty} />}
+          {tab === 'owner' && ownerView === 'internal' && <Statements key={data.month + navigation} data={data} busy={busy} role={account.role} pendingOnly={workspaceFilter}
             onAction={(action, rows) => mutate('/statement-actions', {
               action, revisions: Object.fromEntries(rows.map(row => [row.property_id, row.revision])),
               versions: Object.fromEntries(rows.map(row => [row.property_id, row.history[0]?.id ?? 0])),
@@ -522,6 +533,9 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
             pending={data.review_pending} excluded={data.excluded_amount} busy={busy} writable={canWrite} onDirty={setDirty}
             submit={values => mutate('/payment-review', values, '照合結果を保存しました。')} />}
           {tab === 'imports' && <ImportHistory entries={data.imports} />}
+          {tab === 'settings' && account.role === 'admin' && <DocumentSettings key={data.month}
+            month={data.month} targets={data.statements} onDirty={setDirty}
+            submitRule={rule => mutate('/document-rules', rule, '収支・管理手数料を更新しました。')} />}
           {(tab === 'ledger' || tab === 'owner') && data.summary.unapplied_amount > 0 && <p className="foot">未充当の過入金 {yen(data.summary.unapplied_amount)}（送金集計の対象外）</p>}
           {tab === 'owner' && <p className="foot">試算明細です。実際の送金操作はありません。</p>}
         </section>

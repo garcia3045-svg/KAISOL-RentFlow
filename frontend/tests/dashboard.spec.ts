@@ -142,6 +142,17 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('対象月').selectOption(reviewMonth);
   await page.getByRole('button', { name: '滞納者一覧' }).click();
   await expect(page.getByRole('checkbox', { name: contactLabel! })).toBeChecked();
+  await page.getByRole('button', { name: '管理会社設定', exact: true }).click();
+  await page.getByLabel('会社名', { exact: true }).fill(`架空管理会社 ${testInfo.project.name}`);
+  await page.getByRole('button', { name: '会社設定を保存' }).click();
+  await expect(page.getByText('会社設定を保存しました。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '変更内容' }).first()).toBeVisible();
+  const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
+  if (images && !mobile) {
+    await page.locator('.workspace-content').evaluate(element => element.scrollTo(0, 0));
+    await page.screenshot({ path: `${images}/owner-document-settings.png`, scale: 'css' });
+  }
+
 });
 
 test('reviews a paper entry and moves a support request through CS and CEO approval', async ({ page }, testInfo) => {

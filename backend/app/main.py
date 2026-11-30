@@ -4,13 +4,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .spreadsheet import csv_cell
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import auth, bank_import, customer_success as cs, exports, sales, storage, workflow
+from . import auth, bank_import, customer_success as cs, exports, owner_documents as documents, owner_output, sales, storage, workflow
 from datetime import date
 import csv
 import os
@@ -53,7 +53,7 @@ async def workspace(request: Request, call_next):
                 response = await call_next(request)
                 route = getattr(request.scope.get("route"), "path", None)
                 if (request.method != "GET" or response.status_code == 403
-                        or path.endswith((".pdf", ".xlsx", ".csv"))):
+                        or path.endswith((".pdf", ".xlsx", ".csv", ".zip"))):
                     await run_in_threadpool(auth.activity, account["username"], account["organization"],
                                             f"{request.method} {route or 'unknown'}", response.status_code)
             finally:
@@ -64,7 +64,7 @@ async def workspace(request: Request, call_next):
     if os.environ.get("RENTFLOW_STATIC_DIR") and not path.startswith("/api/"):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -414,6 +414,231 @@ def operations_sample(month: str):
         raise HTTPException(404, "営業デモで利用できます。")
     return Response(sales.operations_csv(month), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="rentflow-operations-{month}.csv"'})
+
+
+class CompanyProfile(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    address: str = Field(max_length=180)
+    phone: str = Field(max_length=50)
+    email: str = Field(max_length=100)
+    color: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$")
+    show_rooms: bool = True
+    notes: str = Field(max_length=500)
+    logo: str | None = Field(default=None, max_length=400000)
+
+
+class FeeRule(BaseModel):
+    kind: Literal["rate", "fixed"]
+    value: int = Field(ge=0, le=100_000_000, strict=True)
+
+
+class FinanceItem(BaseModel):
+    kind: Literal["repair", "cleaning", "income", "deduction"]
+    name: str = Field(min_length=1, max_length=70)
+    amount: int = Field(ge=1, le=100_000_000, strict=True)
+    reason: str = Field(min_length=1, max_length=160)
+
+
+class StatementRule(BaseModel):
+    scope: Literal["owner", "property"]
+    target: str = Field(min_length=1, max_length=100)
+    fee: FeeRule | None = None
+    items: list[FinanceItem] = Field(default_factory=list, max_length=24)
+
+
+class Recipient(BaseModel):
+    address: str = Field(max_length=100)
+
+
+def document_error(exc):
+    return HTTPException(404 if isinstance(exc, LookupError) else 409, str(exc))
+
+
+@app.get("/api/owner-document-settings")
+def document_settings(account=Depends(admin_account)):
+    with storage.connect() as db:
+        history = [dict(row) for row in db.execute("""
+            SELECT id, kind, target, actor, created_at
+            FROM document_audit ORDER BY id DESC LIMIT 50
+        """)]
+        return {"company": documents.profile(db), "history": history}
+
+
+@app.post("/api/owner-document-settings")
+def update_document_settings(body: CompanyProfile, account=Depends(admin_account)):
+    from base64 import b64decode, b64encode
+    from binascii import Error
+    from io import BytesIO
+    from PIL import Image, UnidentifiedImageError
+
+    values = body.model_dump()
+    values["name"] = " ".join(body.name.split())
+    if not values["name"]:
+        raise HTTPException(400, "会社名を入力してください。")
+    if body.logo:
+        try:
+            raw = b64decode(body.logo, validate=True)
+            with Image.open(BytesIO(raw), formats=("PNG", "JPEG")) as image:
+                if image.width * image.height > 2_000_000:
+                    raise ValueError("画像の解像度が上限を超えています。")
+                image.thumbnail((480, 480))
+                output = BytesIO()
+                clean = image.convert("RGBA")
+                clean.info.clear()
+                clean.save(output, format="PNG", optimize=True)
+                if output.tell() > 300000:
+                    raise ValueError("画像のサイズが上限を超えています。")
+                values["logo"] = b64encode(output.getvalue()).decode()
+        except (ValueError, Error, OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+            raise HTTPException(400, "会社ロゴは有効なPNGまたはJPEGを選択してください。") from exc
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        documents.save_profile(db, account["username"], values)
+    return document_settings(account)
+
+
+@app.get("/api/owner-document-settings/audit/{event_id}")
+def document_audit_detail(event_id: int, account=Depends(admin_account)):
+    import json
+    with storage.connect() as db:
+        row = db.execute("SELECT * FROM document_audit WHERE id=?", (event_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "履歴が見つかりません。")
+    return {**dict(row), "previous": json.loads(row["previous"]), "current": json.loads(row["current"])}
+
+
+@app.get("/api/months/{month}/document-rules")
+def document_rules(month: str, account=Depends(admin_account)):
+    check_month(month)
+    with storage.connect() as db:
+        return [{"scope": scope, "target": target, **value}
+                for (scope, target), value in documents.rules(db, month).items()]
+
+
+@app.post("/api/months/{month}/document-rules")
+def update_document_rule(month: str, body: StatementRule, account=Depends(admin_account)):
+    check_month(month)
+    if body.fee and body.fee.kind == "rate" and body.fee.value > 10000:
+        raise HTTPException(400, "定率の管理手数料は0〜100%で指定してください。")
+    if body.scope == "owner" and body.items:
+        raise HTTPException(400, "収支項目は物件ごとに入力してください。")
+    if any(not item.name.strip() or not item.reason.strip() for item in body.items):
+        raise HTTPException(400, "項目名と理由を入力してください。")
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        sql = "SELECT id FROM owners WHERE id=?" if body.scope == "owner" else "SELECT id FROM properties WHERE id=?"
+        if not db.execute(sql, (body.target,)).fetchone():
+            raise HTTPException(404, "対象が見つかりません。")
+        before = storage.read_snapshot(db, month)
+        affected = [row for row in before["statements"] if
+                    (row["property_id"] if body.scope == "property" else row["owner_id"]) == body.target]
+        if affected and all(row["status"] == "finalized" for row in affected):
+            raise HTTPException(409, "対象は確定済みです。未確定の年月を選択してください。")
+        previous = documents.rules(db, month).get((body.scope, body.target))
+        value = {"fee": body.fee.model_dump() if body.fee else None,
+                 "items": [item.model_dump() for item in body.items]}
+        if value["fee"] is None and not value["items"]:
+            db.execute("DELETE FROM statement_rules WHERE month=? AND scope=? AND target=?",
+                       (month, body.scope, body.target))
+        else:
+            db.execute("""
+                INSERT INTO statement_rules VALUES (?, ?, ?, ?)
+                ON CONFLICT(month, scope, target) DO UPDATE SET payload=excluded.payload
+            """, (month, body.scope, body.target, documents.encode(value)))
+        event = documents.log(db, "finance", f"{month}/{body.scope}/{body.target}",
+                              account["username"], previous, value)
+        try:
+            workflow.invalidate(db, storage.read_snapshot(db, month), event, reason="finance", actor=account["username"])
+        except workflow.Conflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+    return storage.snapshot(month)
+
+
+@app.get("/api/months/{month}/owner-documents")
+def owner_document_catalog(month: str, account=Depends(ledger_reader)):
+    check_month(month)
+    with storage.connect() as db:
+        db.execute("BEGIN")
+        return documents.catalog(db, month)
+
+
+@app.post("/api/months/{month}/owner-documents/{owner_id}/recipient")
+def update_owner_recipient(month: str, owner_id: str, body: Recipient, account=Depends(admin_account)):
+    import re
+    check_month(month)
+    address = body.address.strip()
+    if address and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", address):
+        raise HTTPException(400, "メールアドレスの形式を確認してください。")
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("SELECT 1 FROM owners WHERE id=?", (owner_id,)).fetchone():
+            raise HTTPException(404, "オーナーが見つかりません。")
+        previous = db.execute("SELECT address FROM owner_recipients WHERE owner_id=?", (owner_id,)).fetchone()
+        db.execute("""
+            INSERT INTO owner_recipients VALUES (?, ?)
+            ON CONFLICT(owner_id) DO UPDATE SET address=excluded.address
+        """, (owner_id, address))
+        if not previous or previous[0] != address:
+            db.execute("DELETE FROM document_preparation WHERE owner_id=?", (owner_id,))
+        documents.log(db, "recipient", owner_id, account["username"], previous[0] if previous else None, address)
+    return owner_document_catalog(month, account)
+
+
+@app.post("/api/months/{month}/owner-documents/{owner_id}/prepare")
+def prepare_owner_document(month: str, owner_id: str, account=Depends(ledger_writer)):
+    check_month(month)
+    with storage.connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            documents.prepare(db, account["organization"], month, owner_id, account["username"])
+        except (documents.DocumentError, LookupError) as exc:
+            raise document_error(exc) from exc
+    return owner_document_catalog(month, account)
+
+
+@app.get("/api/months/{month}/owner-documents/{owner_id}/preview")
+def preview_owner_document(month: str, owner_id: str, account=Depends(ledger_reader)):
+    check_month(month)
+    with storage.connect() as db:
+        db.execute("BEGIN")
+        try:
+            return documents.load(db, account["organization"], month, owner_id)
+        except (documents.DocumentError, LookupError) as exc:
+            raise document_error(exc) from exc
+
+
+@app.get("/api/months/{month}/owner-documents/{owner_id}/download.{extension}")
+def download_owner_document(month: str, owner_id: str, extension: str, account=Depends(ledger_reader)):
+    if extension not in owner_output.RENDERS:
+        raise HTTPException(404, "形式が見つかりません。")
+    document = preview_owner_document(month, owner_id, account)
+    render, media = owner_output.RENDERS[extension]
+    return Response(render(document), media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{owner_output.file_name(document, extension)}"',
+    })
+
+
+@app.get("/api/months/{month}/owner-documents/batch/{extension}.zip")
+def download_owner_batch(
+    month: str, extension: str, owner: list[str] | None = Query(None), account=Depends(ledger_reader),
+):
+    check_month(month)
+    if extension not in owner_output.RENDERS:
+        raise HTTPException(404, "形式が見つかりません。")
+    with storage.connect() as db:
+        db.execute("BEGIN")
+        selected = list(dict.fromkeys(owner)) if owner else [
+            row["id"] for row in documents.catalog(db, month) if row["ready"]
+        ]
+        if not selected or len(selected) > 100:
+            raise HTTPException(409, "発行可能なオーナーを1〜100名選択してください。")
+        try:
+            payload = [documents.load(db, account["organization"], month, oid) for oid in selected]
+        except (documents.DocumentError, LookupError) as exc:
+            raise document_error(exc) from exc
+    return Response(owner_output.package(payload, extension), media_type="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="rentflow-owners-{month}-{extension}.zip"',
+    })
 
 
 if static_dir := os.environ.get("RENTFLOW_STATIC_DIR"):

@@ -2,6 +2,8 @@
 import hashlib
 import json
 
+from . import owner_documents
+
 TRANSITIONS = {
     "submit": ("draft", "pending"),
     "approve": ("pending", "approved"),
@@ -68,6 +70,8 @@ def decorate(db, result, payments):
     month = result["month"]
     current = states(db, month)
     history = event_groups(db, "statement_audit", "property_id", month)
+    owner_ids = dict(db.execute("SELECT id, owner_id FROM properties"))
+    configured = owner_documents.rules(db, month)
     ledger_by_property = {}
     for row in result["ledger"]:
         ledger_by_property.setdefault(row["property_id"], []).append(row)
@@ -75,9 +79,12 @@ def decorate(db, result, payments):
         property_id = statement["property_id"]
         ledger = ledger_by_property.get(property_id, [])
         saved = current.get(property_id)
+        frozen = json.loads(saved["frozen"]) if saved and saved["frozen"] else None
+        owner_documents.financial(statement, owner_ids[property_id], configured, frozen)
         statement["revision"] = fingerprint(statement, ledger, payments)
         statement["status"] = saved["status"] if saved else "draft"
         statement["history"] = history.get(property_id, [])
+        statement["owner_id"] = frozen.get("owner_id", owner_ids[property_id]) if frozen else owner_ids[property_id]
         statement["unapplied"] = sum(row["unapplied"] for row in ledger)
     by_id = {payment.id: payment for payment in payments}
     daily = [0] * int(result["as_of"][-2:])
@@ -137,7 +144,12 @@ def transition(db, result, action, actor, revisions, versions=None):
     for row in selected:
         property_id = row["property_id"]
         revision = row["revision"]
-        frozen = json.dumps(row, ensure_ascii=False) if status == "finalized" else None
+        frozen = None
+        if status == "finalized":
+            try:
+                frozen = owner_documents.encode(owner_documents.freeze(db, result, row))
+            except owner_documents.DocumentError as exc:
+                raise Conflict(str(exc)) from exc
         db.execute("""
             INSERT INTO statement_workflow (month, property_id, status, revision, frozen)
             VALUES (?, ?, ?, ?, ?)

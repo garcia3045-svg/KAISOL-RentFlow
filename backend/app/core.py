@@ -76,7 +76,8 @@ def parse_payments_csv(content: bytes) -> list[Payment]:
     return payments
 
 def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str) -> dict:
-    date.fromisoformat(as_of)
+    cutoff = date.fromisoformat(as_of)
+    due_dates = {t.id: date.fromisoformat(t.due_date) for t in tenants}
     names = defaultdict(set)
     for t in tenants:
         for name in (t.name, *t.aliases):
@@ -89,22 +90,33 @@ def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[P
             raise ValueError("Duplicate payment ID")
         seen.add(p.id)
         candidates = names.get(normalize_name(p.payer), set())
-        if len(candidates) == 1:
-            matched[next(iter(candidates))].append(p)
+        received_on = date.fromisoformat(p.date)
+        if received_on > cutoff:
+            reason = "future"
+        elif len(candidates) != 1:
+            reason = "ambiguous" if candidates else "unknown"
         else:
-            unresolved.append({"id": p.id, "date": p.date, "payer": p.payer,
-                               "amount": p.amount, "reason": "ambiguous" if candidates else "unknown"})
+            tenant_id = next(iter(candidates))
+            due = due_dates[tenant_id]
+            if (received_on.year, received_on.month) == (due.year, due.month):
+                matched[tenant_id].append(p)
+                continue
+            reason = "out_of_period"
+        unresolved.append({"id": p.id, "date": p.date, "payer": p.payer,
+                           "amount": p.amount, "reason": reason})
     ledger = []
     for t in tenants:
-        paid = sum(p.amount for p in matched[t.id])
+        matched_amount = sum(p.amount for p in matched[t.id])
+        paid = min(matched_amount, t.expected)
+        unapplied = matched_amount - paid
         balance = t.expected - paid
-        overdue = balance > 0 and t.due_date < as_of
-        status = ("overpaid" if balance < 0 else "paid" if balance == 0
+        overdue = balance > 0 and due_dates[t.id] < cutoff
+        status = ("overpaid" if unapplied > 0 else "paid" if balance == 0
                   else "overdue" if overdue else "pending")
         ledger.append({"id": t.id, "property_id": t.property_id,
                        "property_name": t.property_name, "room": t.room,
                        "name": t.name, "phone": t.phone, "due_date": t.due_date,
-                       "expected": t.expected, "paid": paid, "balance": balance,
+                       "expected": t.expected, "paid": paid, "balance": balance, "unapplied": unapplied,
                        "status": status, "payment_ids": [p.id for p in matched[t.id]]})
     statements = []
     for prop in properties:
@@ -119,5 +131,6 @@ def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[P
             "unresolved": unresolved, "statements": statements,
             "summary": {"expected": sum(t.expected for t in tenants),
                         "collected": sum(row["paid"] for row in ledger),
+                        "unapplied_amount": sum(row["unapplied"] for row in ledger),
                         "unresolved_amount": sum(p["amount"] for p in unresolved),
                         "overdue_count": sum(row["status"] == "overdue" for row in ledger)}}

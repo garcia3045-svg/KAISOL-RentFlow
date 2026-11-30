@@ -27,6 +27,8 @@ async def reconcile_csv(file: UploadFile = File(...)):
         raw = await file.read(2_000_001)
         payments = parse_payments_csv(raw)
         return reconcile(TENANTS, payments, PROPERTIES, "2026-11-30")
+    except csv.Error as exc:
+        raise HTTPException(400, "Invalid CSV structure or field length") from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

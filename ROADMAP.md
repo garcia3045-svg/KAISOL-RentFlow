@@ -15,6 +15,7 @@
 - [x] Add a task-oriented workbench and preview-first CSV/XLSX bank imports.
 - [x] Add dedicated operations pages, batch remittance decisions, manual reconciliation, and contextual support conversations.
 - [x] Add immutable owner-level remittance documents, company templates, financial rules and delivery preparation.
+- [x] Add offline RentFlow Collect, with simulated SMS and printable reminders.
 - [ ] Harden for production identity, credential lifecycle, organization administration and security review.
 - [ ] Connect additional product catalogs and approved GitHub/QA/notification adapters.
 - [ ] Evaluate image extraction and email integrations only after explicit approval of cost and privacy.

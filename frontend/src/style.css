@@ -266,3 +266,8 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
 .document-settings pre{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:800px){.workbench:has(.document-settings) nav,.workbench:has([title="管理会社設定"]) nav{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:480px){.owner-net{align-items:flex-start;flex-direction:column}}
+.collect-actions{margin:10px 0}
+.collect-editor{padding:12px;margin:10px 0;background:#f2f7fa;border:1px solid #dce8ee;border-radius:9px}
+.collect-editor summary{cursor:pointer;color:#17495a;font-weight:650}
+.collect-workspace .tablewrap p{max-width:38ch;white-space:normal}
+@media(max-width:800px){.workbench nav{grid-template-columns:repeat(4,minmax(0,1fr))}}

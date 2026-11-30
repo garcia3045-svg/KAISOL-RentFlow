@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { Collect } from './Collect';
 import { BankImport } from './BankImport';
 import { BrandMark, Icon } from './Icons';
 import { type Account, post, request, roles } from './api';
@@ -39,6 +40,7 @@ type Result = {
 const tabs = {
   ledger: ['入金管理', '入金一覧'],
   late: ['滞納者一覧', '滞納者・電話対応'],
+  collect: ['滞納・督促管理', 'RentFlow Collect'],
   owner: ['オーナー送金', 'オーナー送金予定'],
   unknown: ['照合要確認', '照合要確認'],
   imports: ['取り込み履歴', 'CSV取り込み履歴'],
@@ -481,7 +483,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
       <nav id="workspace-nav" aria-label="賃貸管理">
         {(Object.keys(tabs) as Tab[]).filter(id => id !== 'settings' || account.role === 'admin').map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
           aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} disabled={busy} onClick={() => go(id)}>
-          <Icon name={id === 'settings' ? 'menu' : id} /><span>{tabs[id][0]}</span>
+          <Icon name={id === 'settings' ? 'menu' : id === 'collect' ? 'phone' : id} /><span>{tabs[id][0]}</span>
         </button>)}
       </nav>
       <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
@@ -517,6 +519,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
         <section className="panel work-panel">
           {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
+          {tab === 'collect' && <Collect key={data.month} month={data.month} role={account.role} onDirty={setDirty} />}
           {tab === 'owner' && <div className="actions owner-tabs" aria-label="送金明細の出力区分">
             {([['internal', '社内管理用一覧'], ['document', 'オーナー向け明細書']] as const).map(([id, label]) =>
               <button key={id} aria-pressed={ownerView === id} disabled={busy}

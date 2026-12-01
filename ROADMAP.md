@@ -17,6 +17,7 @@
 - [x] Add immutable owner-level remittance documents, company templates, financial rules and delivery preparation.
 - [x] Add offline RentFlow Collect, with simulated SMS and printable reminders.
 - [x] Add offline RentFlow Legal with contract files, rule checks, comparisons and human approval.
+- [x] Separate rental and sales workspaces with task-driven dashboards and responsive navigation.
 - [ ] Add approved external master imports, scanned-document OCR, and native Word change tracking.
 - [ ] Harden for production identity, credential lifecycle, organization administration and security review.
 - [ ] Connect additional product catalogs and approved GitHub/QA/notification adapters.

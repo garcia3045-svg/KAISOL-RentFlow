@@ -1,5 +1,6 @@
 """Tenant-scoped Legal routes. Identity checks stay server-side."""
 from datetime import date, datetime
+import json
 from pathlib import PurePath
 from typing import Literal
 
@@ -121,6 +122,27 @@ def routes(reader, writer, admin):
                     "kinds": legal.KINDS, "disclaimer": legal.DISCLAIMER, "limitations": legal.LIMITS,
                     "members": [{"name": name, "role": role} for name, (org, role) in auth.ACCOUNTS.items()
                                 if org == account["organization"] and role in {"admin", "accountant", "approver"}]}
+
+    @router.get("/work-queue", dependencies=[Depends(reader)])
+    def work_queue():
+        with storage.connect() as db:
+            cases = {}
+            for row in db.execute("""
+                SELECT c.id, c.payload, v.kind, v.status FROM legal_cases c
+                LEFT JOIN legal_versions v ON v.case_id=c.id AND v.id IN (
+                    SELECT MAX(id) FROM legal_versions GROUP BY case_id, kind
+                )
+                ORDER BY c.id DESC
+            """):
+                cid = row["id"]
+                if cid not in cases:
+                    payload = json.loads(row["payload"])
+                    cases[cid] = {key: payload[key] for key in ("title", "property", "progress",
+                                  "contract_date", "settlement_date", "delivery_date")}
+                    cases[cid].update(id=cid, documents=[])
+                if row["kind"]:
+                    cases[cid]["documents"].append({"kind": row["kind"], "status": row["status"]})
+            return list(cases.values())
 
     @router.post("/cases")
     def save_case(body: CaseData, cid: int | None = None, account=Depends(writer)):

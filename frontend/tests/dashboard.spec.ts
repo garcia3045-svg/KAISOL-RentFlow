@@ -7,12 +7,13 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('ユーザー名').fill(operator);
   await page.getByLabel('パスワード').fill((mobile ? process.env.RENTFLOW_E2E_OTHER_PASSWORD : process.env.RENTFLOW_E2E_PASSWORD)!);
   await page.getByRole('button', { name: 'ログイン' }).click();
-  await expect(page.getByRole('heading', { name: '家賃管理ダッシュボード' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '賃貸管理ダッシュボード' })).toBeVisible();
   await expect(page.getByText(/300戸・オーナー30名/)).toBeVisible();
   const month = page.getByLabel('対象月');
   await expect(month).toHaveValue('2026-11');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
+  await page.getByRole('button', { name: '入金', exact: true }).click();
   const ledger = page.getByRole('region', { name: '入金一覧' });
   await expect(ledger.getByRole('row')).toHaveCount(21);
   await expect(ledger.getByRole('row').nth(1)).toBeInViewport();
@@ -21,8 +22,6 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('並び替え').selectOption('balance');
   await expect(ledger.getByRole('columnheader', { name: '残高' })).toHaveCSS('position', 'sticky');
   await page.getByLabel('入金状態', { exact: true }).selectOption('all');
-  await page.getByRole('button', { name: 'メニューを折りたたむ' }).click();
-  await page.getByRole('button', { name: 'メニューを展開' }).click();
   await page.getByRole('button', { name: '次へ' }).click();
   await expect(page.getByText('21–40 / 300件')).toBeVisible();
   await page.getByRole('searchbox').fill('存在しない架空物件');
@@ -48,7 +47,7 @@ test('registers a monthly import, reviews audit history and exports statements',
   await expect(page.getByRole('heading', { name: '取り込み前の確認' })).toBeVisible();
   await page.getByRole('button', { name: '明細を取り込む', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('を登録しました。');
-  await page.getByRole('button', { name: /^入金照合要確認/ }).click();
+  await page.getByRole('button', { name: '照合要確認', exact: true }).click();
   await expect(page.getByText(`架空名義-${testInfo.project.name}`, { exact: true })).toBeVisible();
 
   await expect(importer).toHaveCount(0);
@@ -64,7 +63,7 @@ test('registers a monthly import, reviews audit history and exports statements',
   await expect(page.getByRole('button', { name: '明細を取り込む', exact: true })).toBeDisabled();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '閉じる', exact: true }).click();
-  await page.getByRole('button', { name: /^入金照合要確認/ }).click();
+  await page.getByRole('button', { name: '照合要確認', exact: true }).click();
   await expect(page.getByText(`架空名義-${testInfo.project.name}`, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '取り込み履歴' }).click();
   const auditRows = page.getByRole('row').filter({ hasText: fixture.name });
@@ -81,7 +80,7 @@ test('registers a monthly import, reviews audit history and exports statements',
   await month.selectOption(reviewMonth);
   await expect(page.getByText('この月の取り込み履歴はありません。')).toBeVisible();
   await expect(page.getByRole('progressbar', { name: '入金率' })).toHaveCount(0);
-  await page.getByRole('button', { name: 'オーナー送金' }).click();
+  await page.getByRole('button', { name: '送金', exact: true }).click();
   await expect(page.getByRole('link', { name: /確定済 PDF出力/ })).toHaveCount(0);
   await page.getByLabel('青山レジデンスを選択').check();
   await page.getByLabel('桜ハイツを選択').check();
@@ -95,8 +94,8 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('デモレジデンス 03を選択').check();
   await expect(page.getByText('同じ状態の明細を選択してください。')).toBeVisible();
   await expect(page.getByRole('button', { name: '一括承認', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '入金管理', exact: true }).click();
-  const pendingCard = page.getByRole('button', { name: /^承認待ち/ });
+  await page.getByRole('button', { name: 'ホーム', exact: true }).click();
+  const pendingCard = page.getByRole('button', { name: /^送金の承認待ち/ });
   await expect(pendingCard).toContainText('2');
   await pendingCard.click();
   await expect(page.getByLabel('明細の状態')).toHaveValue('pending');
@@ -123,13 +122,9 @@ test('registers a monthly import, reviews audit history and exports statements',
     await page.getByRole('link', { name: label }).click();
     expect((await download).suggestedFilename()).toBe(`owner-statements-${reviewMonth}.${extension}`);
   }
-  await page.getByRole('button', { name: '入金管理', exact: true }).click();
-  await page.getByRole('button', { name: /^滞納者\s*\d/ }).click();
+  await page.getByRole('button', { name: '督促', exact: true }).click();
+  await page.getByRole('button', { name: '滞納者一覧', exact: true }).click();
   await expect(page.getByLabel('電話対応', { exact: true })).toHaveValue('all');
-  await page.getByRole('button', { name: '入金管理', exact: true }).click();
-  await page.getByRole('button', { name: /^電話対応未完了/ }).click();
-  await expect(page.getByLabel('電話対応', { exact: true })).toHaveValue('open');
-  await page.getByLabel('電話対応', { exact: true }).selectOption('all');
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'CSV出力' }).click();
   expect((await download).suggestedFilename()).toBe(`delinquents-${reviewMonth}.csv`);
@@ -142,7 +137,8 @@ test('registers a monthly import, reviews audit history and exports statements',
   await page.getByLabel('対象月').selectOption(reviewMonth);
   await page.getByRole('button', { name: '滞納者一覧' }).click();
   await expect(page.getByRole('checkbox', { name: contactLabel! })).toBeChecked();
-  await page.getByRole('button', { name: '管理会社設定', exact: true }).click();
+  await page.getByRole('button', { name: 'ユーザーメニュー', exact: true }).click();
+  await page.getByRole('button', { name: '管理会社設定・データ交換', exact: true }).click();
   await page.getByLabel('会社名', { exact: true }).fill(`架空管理会社 ${testInfo.project.name}`);
   await page.getByRole('button', { name: '会社設定を保存' }).click();
   await expect(page.getByText('会社設定を保存しました。')).toBeVisible();
@@ -163,17 +159,19 @@ test('reviews a paper entry and moves a support request through CS and CEO appro
   };
   await page.goto('/');
   await signIn('demo-admin', process.env.RENTFLOW_E2E_PASSWORD!);
+  await page.getByRole('button', { name: '入金', exact: true }).click();
   await page.getByText('紙の入金記録を入力', { exact: true }).click();
   await page.getByLabel('取引ID', { exact: true }).fill(`paper-${testInfo.project.name}`);
   page.once('dialog', dialog => dialog.dismiss());
-  await page.getByRole('button', { name: '滞納者一覧', exact: true }).click();
+  await page.getByRole('button', { name: '督促', exact: true }).click();
   await expect(page.getByLabel('取引ID', { exact: true })).toHaveValue(`paper-${testInfo.project.name}`);
   page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: '督促', exact: true }).click();
   await page.getByRole('button', { name: '滞納者一覧', exact: true }).click();
   await expect(page.getByLabel('取引ID', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('progressbar')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '滞納者一覧', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '入金管理', exact: true }).click();
+  await page.getByRole('button', { name: '入金', exact: true }).click();
   await page.getByRole('button', { name: '紙の入金記録を入力' }).click();
   await page.getByLabel('取引ID', { exact: true }).fill(`paper-${testInfo.project.name}`);
   await page.getByLabel('入金額（円）').fill('250');
@@ -197,6 +195,7 @@ test('reviews a paper entry and moves a support request through CS and CEO appro
   await expect(opened).toHaveCount(1);
   await expect(opened.locator('summary')).toContainText('受付済み');
   await page.getByRole('button', { name: 'サポートを閉じる' }).click();
+  await page.getByRole('button', { name: 'ユーザーメニュー' }).click();
   await page.getByRole('button', { name: 'ログアウト' }).click();
 
   await signIn('demo-cs', process.env.RENTFLOW_E2E_CS_PASSWORD!);

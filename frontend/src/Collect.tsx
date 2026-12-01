@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { inCollectQueue, type CollectFilter } from './Workspace';
 import { type Account, post, request } from './api';
 
 type Stage = 'first' | 'again' | 'manual';
@@ -36,11 +37,11 @@ export async function saveAttachment(path: string, method = 'POST') {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function Collect({ month, role, onDirty }: { month: string; role: Account['role']; onDirty: (value: boolean) => void }) {
+export function Collect({ month, role, onDirty, initialFilter = 'overdue' }: { initialFilter?: CollectFilter; month: string; role: Account['role']; onDirty: (value: boolean) => void }) {
   const [data, setData] = useState<Status | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('overdue');
+  const [filter, setFilter] = useState<string>(initialFilter);
   const [stage, setStage] = useState<Stage>('first');
   const [selected, setSelected] = useState<string[]>([]);
   const [sms, setSMS] = useState<{ preview: SMSPreview; targets: string[] | null } | null>(null);
@@ -54,7 +55,7 @@ export function Collect({ month, role, onDirty }: { month: string; role: Account
   const overdue = data?.rows.filter(row => row.status === 'overdue') ?? [];
   const visible = (data?.rows ?? []).filter(row =>
     (filter === 'paid' ? row.status === 'paid' : row.status === 'overdue' && (
-      filter === 'overdue' || filter === row.route || (filter === 'open' && !row.handled) || (filter === 'done' && row.handled)))
+      inCollectQueue(row, filter as CollectFilter, stage) || filter === row.route || (filter === 'open' && !row.handled) || (filter === 'done' && row.handled)))
     && (row.name + row.property_name + row.room).replace(/\s/g, '').includes(query.trim().replace(/\s/g, '')));
   const maySMS = (row: Row) => row.route === 'sms' && row.status === 'overdue' && !row.sms.some(item => item.stage === stage);
   const mayPrint = (row: Row) => row.route === 'letter' && row.status === 'overdue' && !row.issues.length;
@@ -128,6 +129,7 @@ export function Collect({ month, role, onDirty }: { month: string; role: Account
     <div className="toolbar ledger-toolbar"><div className="actions">
       <input type="search" aria-label="督促対象を検索" placeholder="氏名・物件・部屋" value={query} onChange={event => setQuery(event.target.value)} />
       <select aria-label="督促対象" value={filter} onChange={event => { setFilter(event.target.value); setSelected([]); }}>
+        <option value="sms-wait">SMS督促待ち</option><option value="letter-wait">督促状作成待ち</option><option value="manual-wait">個別対応待ち</option>
         <option value="overdue">当月滞納者</option>{Object.entries(routes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         <option value="open">未対応</option><option value="done">対応済み</option><option value="paid">入金確認済み</option>
       </select>

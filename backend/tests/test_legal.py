@@ -110,3 +110,24 @@ def test_major_issue_blocks_and_company_rule_provenance(client, passwords):
     assert client.post(ROOT + "/rules", json=rule).status_code == 200
     review = client.get(f'{path}/versions/{bad["id"]}').json()["issues"]
     assert next(row for row in review if row["code"] == "company")["basis"]["source"] == "架空の検証出典"
+
+
+def test_work_queue_uses_latest_document_status_and_company_scope(client, passwords):
+    path = create(client)
+    first = version(client, path, "contract")
+    version(client, path, "disclosure")
+    action = f'{path}/versions/{first["id"]}/decision'
+    with TestClient(app, headers=HEADERS, base_url="https://testserver") as actor:
+        login(actor, passwords, "demo-accounting")
+        assert actor.post(action, json={"action": "submit", "reason": "架空の確認依頼"}).status_code == 200
+        queue = actor.get(ROOT + "/work-queue").json()
+        assert {row["kind"]: row["status"] for row in queue[0]["documents"]} == {
+            "contract": "pending", "disclosure": "draft",
+        }
+        login(actor, passwords, "demo-other")
+        assert actor.get(ROOT + "/work-queue").json() == []
+        login(actor, passwords, "demo-cs")
+        assert actor.get(ROOT + "/work-queue").status_code == 403
+    version(client, path, "contract", "edit", expected=first["id"], content=first["content"] + "\n架空の追記")
+    queue = client.get(ROOT + "/work-queue").json()
+    assert all(document["status"] == "draft" for document in queue[0]["documents"])

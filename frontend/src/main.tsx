@@ -6,10 +6,13 @@ import { Collect } from './Collect';
 import { BankImport } from './BankImport';
 import { BrandMark, Icon } from './Icons';
 import { type Account, post, request, roles } from './api';
-import { DocumentSettings, OwnerDocuments } from './OwnerDocuments';
+import { DocumentSettings, OwnerDocuments, needsPreparation, type Owner } from './OwnerDocuments';
 import { PaperEntry, type PaperPayment } from './PaperEntry';
 import { PaymentReview, type ReviewCase } from './PaymentReview';
 import { Support } from './Support';
+import { CaseList, MetricStrip, TaskGroup, caseQueue, inCollectQueue, legalLabels,
+  type CaseSummary, type CollectFilter, type CollectQueueRow, type LegalQueue } from './Workspace';
+import { isLegal, readRoute, routePosition, writeRoute, type Tab, type WorkspaceRoute } from './workspaceRoute';
 
 type Row = {
   id: string; property_id: string; due_date: string; payment_ids: string[]; property_name: string; room: string; name: string; phone: string;
@@ -44,12 +47,28 @@ const tabs = {
   late: ['滞納者一覧', '滞納者・電話対応'],
   collect: ['滞納・督促管理', 'RentFlow Collect'],
   owner: ['オーナー送金', 'オーナー送金予定'],
-  legal: ['契約・法務', 'RentFlow Legal'],
+  'legal-home': ['売買・契約', 'ホーム'],
+  'legal-cases': ['売買案件', '案件'],
+  legal: ['契約書類', '書類'],
+  'legal-review': ['書類審査', '審査'],
+  'legal-settings': ['テンプレート・審査設定', '設定'],
   unknown: ['照合要確認', '照合要確認'],
   imports: ['取り込み履歴', 'CSV取り込み履歴'],
+  audit: ['操作・認証履歴', '監査履歴'],
   settings: ['管理会社設定', '明細書・収支設定'],
 } as const;
-type Tab = keyof typeof tabs;
+const rentalNav = [
+  { id: 'home', label: 'ホーム', icon: 'home' },
+  { id: 'ledger', label: '入金', icon: 'ledger' },
+  { id: 'collect', label: '督促', icon: 'phone' },
+  { id: 'owner', label: '送金', icon: 'owner' },
+] as const;
+const salesNav = [
+  { id: 'legal-home', label: 'ホーム', icon: 'home' },
+  { id: 'legal-cases', label: '案件', icon: 'cases' },
+  { id: 'legal', label: '書類', icon: 'ledger' },
+  { id: 'legal-review', label: '審査', icon: 'review' },
+] as const;
 type LedgerTab = 'ledger' | 'late';
 
 const labels = { paid: '入金済', unpaid: '未入金', partial: '一部入金', overpaid: '過入金' };
@@ -81,39 +100,87 @@ function download(name: string, rows: (string | number)[][]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function Overview({ data, go }: { data: Result; go: (tab: Tab, filtered?: boolean) => void }) {
-  const { expected, collected, overdue_count } = data.summary;
-  const rate = expected ? collected / expected * 100 : 0;
-  const called = (id: string) => Boolean(data.contacts[id]?.[0]?.contacted);
-  const tasks = [
-    { tab: 'late', icon: 'late', title: '滞納者', count: data.delinquents.length },
-    { tab: 'late', icon: 'phone', title: '電話対応未完了', count: data.delinquents.filter(row => !called(row.id)).length, filtered: true },
-    { tab: 'unknown', icon: 'unknown', title: '入金照合要確認', count: data.review_pending },
-    { tab: 'owner', icon: 'owner', title: '承認待ち', count: data.approval_pending, filtered: true },
-  ] as const;
+function RentalOverview({ data, go }: { data: Result; go: (tab: Tab, filter?: string) => void }) {
+  const [sources, setSources] = useState<{ collect: CollectQueueRow[]; owners: Owner[] }>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    Promise.all([request<{ rows: CollectQueueRow[] }>(`/api/collect/${data.month}`, options),
+      request<Owner[]>(`/api/months/${data.month}/owner-documents`, options)])
+      .then(([collect, owners]) => setSources({ collect: collect.rows, owners }))
+      .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [data.month]);
+  const { expected, collected } = data.summary;
+  const rate = expected ? Math.min(100, collected / expected * 100) : 0;
+  const count = (filter: CollectFilter) => sources?.collect.filter(row => inCollectQueue(row, filter)).length;
   return <>
-    <section className="metrics" aria-label="月次集計">
-      {[
-        ['請求総額', yen(expected)], ['照合済入金', yen(collected)],
-        ['滞納残高', yen(data.delinquents.reduce((sum, row) => sum + row.balance, 0))],
-        ['滞納件数', overdue_count + '件'],
-      ].map(([label, value]) => <article key={label} className={label.startsWith('滞納') ? 'risk' : ''}>
-        <small>{label}</small><h2>{value}</h2>
-      </article>)}
+    <section className="overview-summary panel" aria-label="月次集計">
+      <div className="summary-heading"><h2>入金状況</h2><small>基準日 {data.as_of}</small></div>
+      <MetricStrip items={[
+        ['請求総額', yen(expected)], ['入金済み総額', yen(collected)],
+        ['未収総額', yen(data.ledger.reduce((sum, row) => sum + row.balance, 0))],
+        ['入金済み戸数', `${data.ledger.filter(row => row.balance === 0).length} / ${data.ledger.length} 戸`],
+      ]} />
+      <div className="payment-progress"><label htmlFor="collection-rate">入金率</label>
+        <progress id="collection-rate" value={rate} max={100} /><strong>{rate.toFixed(1)}%</strong></div>
     </section>
-    <div className="payment-progress">
-      <label htmlFor="collection-rate">入金率</label>
-      <progress id="collection-rate" value={rate} max={100} />
-      <strong>{rate.toFixed(1)}%</strong>
+    <h2 className="queue-heading">対応が必要な業務</h2>
+    {failed && <p role="alert" className="error">督促・明細書の件数を取得できませんでした。個別の画面から確認できます。</p>}
+    <div className="queue-grid">
+      <TaskGroup title="入金" tasks={[{ title: '未照合の入金', count: data.review_pending,
+        select: () => go('unknown', 'pending') }]} />
+      <TaskGroup title="督促" tasks={[
+        { title: 'SMS督促待ち', count: count('sms-wait'), select: () => go('collect', 'sms-wait') },
+        { title: '督促状作成待ち', count: count('letter-wait'), select: () => go('collect', 'letter-wait') },
+        { title: '電話・個別対応待ち', count: count('manual-wait'), select: () => go('collect', 'manual-wait') },
+      ]} />
+      <TaskGroup title="送金" tasks={[
+        { title: '送金の確認待ち（申請前）', count: data.statements.filter(row => row.status === 'draft').length, select: () => go('owner', 'draft') },
+        { title: '送金の承認待ち', count: data.approval_pending, select: () => go('owner', 'pending') },
+        { title: '明細書の発行・送付準備待ち', count: sources?.owners.filter(needsPreparation).length, select: () => go('owner', 'waiting') },
+      ]} />
     </div>
-    <section className="task-grid" aria-label="対応が必要な業務">
-      {tasks.map(task => <button className="task-card" key={task.title}
-        onClick={() => go(task.tab, 'filtered' in task)}>
-        <span className="task-icon"><Icon name={task.icon} /></span>
-        <span>{task.title}<strong>{task.count}<small>{task.title === '滞納者' ? '人' : '件'}</small></strong></span>
-        <Icon name="arrow" />
-      </button>)}
+  </>;
+}
+
+function SalesHub({ tab, filter, month, go }: {
+  tab: Tab; filter?: string; month: string; go: (tab: Tab, filter?: string, id?: number) => void;
+}) {
+  const [rows, setRows] = useState<CaseSummary[]>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    request<CaseSummary[]>('/api/legal/work-queue', { signal: controller.signal }).then(setRows)
+      .catch(() => { if (!controller.signal.aborted) setError(true); });
+    return () => controller.abort();
+  }, []);
+  if (error) return <p className="error" role="alert">案件を取得できませんでした。</p>;
+  if (!rows) return <p className="loading" role="status">案件を取得中…</p>;
+  const queue = Object.keys(legalLabels).find(key => key === filter) as LegalQueue | undefined;
+  const pick = (id: number) => go(tab === 'legal-review' || tab === 'legal' ? tab : 'legal-cases', queue, id);
+  if (tab !== 'legal-home') return <CaseList rows={rows} month={month} select={pick} queue={queue} />;
+  const active = rows.filter(row => row.progress !== '完了');
+  const tasks = (Object.keys(legalLabels) as LegalQueue[]).map(key => ({
+    title: legalLabels[key], count: active.filter(row => caseQueue(row, month).includes(key)).length,
+    select: () => go(key === 'review' || key === 'finalize' ? 'legal-review' : 'legal-cases', key),
+  }));
+  return <>
+    <section className="overview-summary panel" aria-label="売買案件の進捗">
+      <h2>売買案件の進捗</h2>
+      <MetricStrip items={[
+        ['進行中の売買案件', active.length + '件'],
+        ['対象月の契約予定', active.filter(row => row.contract_date?.startsWith(month)).length + '件'],
+        ['対応が必要な案件', active.filter(row => caseQueue(row, month).some(key => key !== 'schedule')).length + '件'],
+      ]} />
     </section>
+    <h2 className="queue-heading">対応が必要な業務</h2>
+    <div className="queue-grid sales-queues">
+      <TaskGroup title="書類・審査" tasks={tasks.slice(0, 4)} />
+      <TaskGroup title="スケジュール" tasks={tasks.slice(4)} />
+    </div>
+    <CaseList rows={active} month={month} select={pick} />
   </>;
 }
 
@@ -235,10 +302,10 @@ function Ledger({ data, tab, busy, unfinished, onDirty, onContact }: {
   </>;
 }
 
-function Statements({ data, busy, role, pendingOnly, onAction }: {
-  data: Result; busy: boolean; pendingOnly: boolean; role: Account['role']; onAction: (action: Action, rows: Statement[]) => void;
+function Statements({ data, busy, role, initialStatus, onAction }: {
+  data: Result; busy: boolean; initialStatus: StatementStatus | 'all'; role: Account['role']; onAction: (action: Action, rows: Statement[]) => void;
 }) {
-  const [state, setState] = useState<StatementStatus | 'all'>(pendingOnly ? 'pending' : 'all');
+  const [state, setState] = useState<StatementStatus | 'all'>(initialStatus);
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<Record<string, Statement>>({});
   const allowed = (status: StatementStatus) => status !== 'finalized'
@@ -372,23 +439,47 @@ function ImportHistory({ entries }: { entries: ImportEntry[] }) {
   </>;
 }
 
+function ActivityLog() {
+  const [rows, setRows] = useState<{ username: string; operation: string; outcome: number; created: number }[]>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    request<NonNullable<typeof rows>>('/api/auth/activity', { signal: controller.signal }).then(setRows)
+      .catch(cause => { if (!controller.signal.aborted) setError(cause.message); });
+    return () => controller.abort();
+  }, []);
+  if (error) return <p role="alert" className="error">{error}</p>;
+  if (!rows) return <p role="status" className="loading">履歴を取得中…</p>;
+  const labels: Record<string, string> = { login: 'ログイン', logout: 'ログアウト', 200: '成功', 401: '認証失敗', 429: '試行回数制限' };
+  return <div className="tablewrap"><table><thead><tr><th>日時</th><th>利用者</th><th>操作</th><th>結果</th></tr></thead>
+    <tbody>{rows.map((row, index) => <tr key={index}><td>{new Date(row.created * 1000).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })}</td><td>{row.username}</td>
+      <td>{labels[row.operation] ?? row.operation}</td><td>{labels[row.outcome] ?? row.outcome}</td></tr>)}</tbody>
+  </table></div>;
+}
+
 function Dashboard({ account, signOut }: { account: Account; signOut: () => void }) {
   const canWrite = account.role === 'admin' || account.role === 'accountant';
   const [months, setMonths] = useState<string[]>([]);
   const [salesDate, setSalesDate] = useState<string | null>(null);
   const [data, setData] = useState<Result | null>(null);
-  const [tab, setTab] = useState<Tab>('ledger');
+  const accountKey = account.organization + '.' + account.username;
+  const [route, setRoute] = useState(() => readRoute(accountKey));
+  const tab = (route.tab === 'settings' || route.tab === 'legal-settings' || route.tab === 'audit') && account.role !== 'admin'
+    ? (isLegal(route.tab) ? 'legal-home' : 'home') : route.tab;
+  const sales = isLegal(tab);
+  const filter = route.filter;
+  const ownerView = filter === 'document' || filter === 'waiting' ? 'document' : 'internal';
+  const [menu, setMenu] = useState<'account' | 'notifications'>();
+  const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [workspaceFilter, setWorkspaceFilter] = useState(false);
-  const [ownerView, setOwnerView] = useState<'internal' | 'document'>('internal');
-  const [navigation, setNavigation] = useState(0);
-  const [collapsed, setCollapsed] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [showPaper, setShowPaper] = useState(false);
   const [dirty, setDirty] = useState(false);
   const main = useRef<HTMLElement>(null);
+  const position = useRef(routePosition());
+  const returning = useRef(false);
 
   function mayLeave() {
     return !dirty || window.confirm('未保存の入力を破棄しますか？');
@@ -398,17 +489,51 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     setDirty(false); setShowPaper(false); setShowImport(false);
   }
 
-  function go(next: Tab, filtered = false, focus = false) {
-    if (busy || !mayLeave()) return;
+  function move(next: WorkspaceRoute, persist = true) {
     resetForms();
-    setError(''); setNotice('');
-    setTab(next);
-    setOwnerView('internal');
-    setWorkspaceFilter(filtered);
-    setNavigation(value => value + 1);
+    setError(''); setNotice(''); setMenu(undefined);
+    if (persist) writeRoute(next, accountKey);
+    position.current = routePosition();
+    setRoute(next);
     main.current?.closest('.workspace-content')?.scrollTo({ top: 0 });
-    if (focus) requestAnimationFrame(() => main.current?.querySelector<HTMLElement>('[data-work-heading]')?.focus({ preventScroll: true }));
   }
+
+  function go(next: Tab, nextFilter?: string, id?: number) {
+    if (busy || !mayLeave()) return;
+    move({ tab: next, month: data?.month ?? route.month, filter: nextFilter, id });
+  }
+
+  useEffect(() => {
+    writeRoute({ ...route, tab }, accountKey, true);
+  }, []);
+
+  useEffect(() => {
+    function onBack() {
+      if (returning.current) { returning.current = false; return; }
+      const next = readRoute(accountKey);
+      if (!mayLeave()) {
+        const offset = position.current - routePosition();
+        if (offset) {
+          returning.current = true;
+          history.go(offset);
+        } else {
+          writeRoute(route, accountKey, true);
+        }
+        return;
+      }
+      move(next, false);
+      writeRoute(next, accountKey, true);
+    }
+    function onUnload(event: BeforeUnloadEvent) {
+      if (dirty) { event.preventDefault(); event.returnValue = ''; }
+    }
+    window.addEventListener('popstate', onBack);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('popstate', onBack);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [dirty, route, accountKey]);
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -423,24 +548,29 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     }
   }
 
-  function loadInitial() {
-    return run(async () => {
-      const catalog = await request<{ months: string[]; sales_date: string | null }>('/api/months');
-      setMonths(catalog.months);
-      setSalesDate(catalog.sales_date);
-      setData(await request<Result>(`/api/months/${catalog.months[0]}`));
-    });
-  }
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ months: string[]; sales_date: string | null }>('/api/months', { signal: controller.signal })
+      .then(catalog => { setMonths(catalog.months); setSalesDate(catalog.sales_date); })
+      .catch(cause => { if (!controller.signal.aborted) { setError(cause.message); setBusy(false); } });
+    return () => controller.abort();
+  }, [reload]);
 
-  useEffect(() => { void loadInitial(); }, []);
+  const selectedMonth = route.month && months.includes(route.month) ? route.month : months[0];
+  useEffect(() => {
+    if (!selectedMonth) return;
+    const controller = new AbortController();
+    setBusy(true); setError('');
+    request<Result>(`/api/months/${selectedMonth}`, { signal: controller.signal })
+      .then(setData)
+      .catch(cause => { if (!controller.signal.aborted) setError(cause.message); })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
+    return () => controller.abort();
+  }, [selectedMonth, reload]);
 
   function selectMonth(month: string) {
     if (busy || !mayLeave()) return;
-    resetForms();
-    main.current?.closest('.workspace-content')?.scrollTo({ top: 0 });
-    void run(async () => {
-      setData(await request<Result>(`/api/months/${month}`));
-    });
+    move({ ...route, month });
   }
 
   async function importFile(body: FormData, message: string) {
@@ -477,74 +607,111 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     return saved;
   }
 
-  return <div className={`shell workbench ${collapsed ? "rail-collapsed" : ""}`}>
-    <aside>
-      <div className="rail-heading"><div className="brand"><span className="brandmark"><BrandMark /></span><div className="brand-text">
-        <div className="logo">RentFlow<span>.</span></div><small>KAISOL</small>
-      </div></div><button className="rail-toggle" aria-label={collapsed ? 'メニューを展開' : 'メニューを折りたたむ'}
-        aria-expanded={!collapsed} aria-controls="workspace-nav" onClick={() => setCollapsed(!collapsed)}><Icon name="menu" /></button></div>
-      <nav id="workspace-nav" aria-label="賃貸管理">
-        {(Object.keys(tabs) as Tab[]).filter(id => id !== 'settings' || account.role === 'admin').map(id => <button key={id} title={tabs[id][0]} aria-label={tabs[id][0]}
-          aria-current={tab === id ? 'page' : undefined} className={tab === id ? 'active' : ''} disabled={busy} onClick={() => go(id)}>
-          <Icon name={id === 'settings' || id === 'home' ? 'menu' : id === 'collect' ? 'phone' : id === 'legal' ? 'ledger' : id} /><span>{tabs[id][0]}</span>
-        </button>)}
-      </nav>
-      <p className="notice">架空データ専用<br />実際の個人情報は入力しないでください。</p>
-    </aside>
-    <main ref={main}>
-      <header className="workspace-header">
-        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>{tab === 'ledger' ? '家賃管理ダッシュボード' : tabs[tab][0]}</h1>
-          {data && <p>{tab === 'ledger' && `${data.portfolio.units}戸・オーナー${data.portfolio.owners}名　|　`}基準日 {data.as_of}</p>}
+  const paymentTab = ['ledger', 'unknown', 'imports'].includes(tab);
+  const collectTab = tab === 'collect' || tab === 'late';
+  const nav = sales ? salesNav : rentalNav;
+  const activeNav = paymentTab ? 'ledger' : collectTab ? 'collect' : tab;
+  const heading = tab === 'home' ? '賃貸管理ダッシュボード' : tab === 'legal-home' ? '売買・契約ダッシュボード' : tabs[tab][0];
+  const legalDetail = sales && (route.id || filter === 'new' || tab === 'legal-settings');
+  return <div className="workspace-redesign">
+    <header className="global-header">
+      <div className="global-inner">
+        <div className="global-brand"><span className="brandmark"><BrandMark /></span><span>RentFlow<small>KAISOL</small></span></div>
+        <div className="workspace-switch" role="group" aria-label="業務切り替え">
+          <button aria-pressed={!sales} disabled={busy} onClick={() => { if (sales) go('home'); }}>賃貸管理</button>
+          <button aria-pressed={sales} disabled={busy} onClick={() => { if (!sales) go('legal-home'); }}>売買・契約</button>
         </div>
-        <div className="actions header-controls">{tab !== 'legal' && <label className="month-control">対象月
-          <select disabled={busy || !data} value={data?.month ?? ''} onChange={event => selectMonth(event.target.value)}>
-            {!data && <option value="">—</option>}
-            {months.map(month => <option key={month} value={month}>{month.replace('-', '年')}月</option>)}
-          </select>
-        </label>}
-        <div><p>{account.organization} · {roles[account.role]}</p>
-          <button disabled={busy} onClick={() => { if (mayLeave()) signOut(); }}>ログアウト</button>
-        </div></div>
-      </header>
+        <div className="global-actions">
+          <button className="header-icon" aria-label="通知" aria-expanded={menu === 'notifications'}
+            onClick={() => setMenu(menu === 'notifications' ? undefined : 'notifications')}><Icon name="bell" /></button>
+          <button className="header-icon account-icon" aria-label="ユーザーメニュー" aria-expanded={menu === 'account'}
+            onClick={() => setMenu(menu === 'account' ? undefined : 'account')}><Icon name="user" /></button>
+          {menu && <section className="header-popover" aria-label={menu === 'account' ? 'アカウント' : '通知一覧'}>
+            {menu === 'account' ? <>
+              <strong>{account.username}</strong><small>{account.organization} · {roles[account.role]}</small>
+              {account.role === 'admin' && <>
+                <button onClick={() => go('settings')}>管理会社設定・データ交換</button>
+                <button onClick={() => go('audit')}>操作・認証履歴</button>
+                <button onClick={() => go('legal-settings')}>テンプレート・審査設定</button>
+              </>}
+              <button onClick={() => go('imports')}>取り込み・監査履歴</button>
+              <button disabled={busy} onClick={() => { if (mayLeave()) signOut(); }}>ログアウト</button>
+            </> : <><strong>通知</strong>
+              <small>現在の対応状況は業務ホームで確認できます。</small>
+              <button disabled={busy} onClick={() => go(sales ? 'legal-home' : 'home')}>対応業務を見る</button></>}
+          </section>}
+        </div>
+      </div>
+      <nav className="primary-nav" aria-label={sales ? '売買・契約' : '賃貸管理'}>
+        {nav.map(item => <button key={item.id} aria-current={item.id === activeNav ? 'page' : undefined}
+          disabled={busy} onClick={() => go(item.id)}><Icon name={item.icon} />{item.label}</button>)}
+      </nav>
+    </header>
+    <main ref={main}>
+      <div className="page-heading">
+        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>{heading}</h1>
+          {!sales && data && <small>{data.portfolio.units}戸・オーナー{data.portfolio.owners}名{tab !== 'home' && `　|　基準日 ${data.as_of}`}</small>}
+        </div>
+        <div className="actions">
+          {sales && canWrite && (tab === 'legal-home' || (tab === 'legal-cases' && !legalDetail))
+            && <button className="primary" onClick={() => go('legal-cases', 'new')}>新規売買案件</button>}
+          {(!sales || !legalDetail) && <label className="month-control">対象月
+            <select disabled={busy || !data} value={selectedMonth ?? ''} onChange={event => selectMonth(event.target.value)}>
+              {!data && <option value="">—</option>}
+              {months.map(month => <option key={month} value={month}>{month.replace('-', '年')}月</option>)}
+            </select>
+          </label>}
+        </div>
+      </div>
+      {paymentTab && <nav className="context-nav" aria-label="入金の詳細">
+        {(['ledger', 'unknown', 'imports'] as const).map(id => <button key={id} aria-current={tab === id ? 'page' : undefined}
+          disabled={busy} onClick={() => go(id)}>{tabs[id][0]}</button>)}
+      </nav>}
+      {collectTab && <nav className="context-nav" aria-label="督促の詳細">
+        {(['collect', 'late'] as const).map(id => <button key={id} aria-current={tab === id ? 'page' : undefined}
+          disabled={busy} onClick={() => go(id)}>{tabs[id][0]}</button>)}
+      </nav>}
       {busy && <p className="loading" role="status">処理中…</p>}
       {notice && <p role="status" className="success">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
-      {error && !data && <button disabled={busy} onClick={() => void loadInitial()}>再読み込み</button>}
-      {data && <>
-        {tab === 'ledger' && <Overview data={data} go={(target, filtered) => go(target, filtered, true)} />}
+      {error && data?.month !== selectedMonth && <button disabled={busy} onClick={() => setReload(value => value + 1)}>再読み込み</button>}
+      {data && data.month === selectedMonth && <>
+        {tab === 'home' && <RentalOverview key={data.month} data={data} go={go} />}
+        {sales && !legalDetail && <SalesHub key={tab + (filter ?? '')} tab={tab} filter={filter} month={data.month} go={go} />}
         {tab === 'ledger' && canWrite && <div className="actions work-actions">
           <button className="primary" disabled={busy} onClick={() => { if (mayLeave()) { resetForms(); setShowImport(true); } }}><Icon name="imports" />銀行明細を取り込む</button>
           <button disabled={busy} onClick={() => { if (!showPaper || mayLeave()) { setDirty(false); setShowPaper(!showPaper); } }} aria-expanded={showPaper}>紙の入金記録を入力</button>
         </div>}
         {showImport && <BankImport key={data.month} month={data.month} sample={Boolean(salesDate)}
-          submit={importFile} close={() => setShowImport(false)} />}
+          submit={importFile} onDirty={setDirty} close={() => { setDirty(false); setShowImport(false); }} />}
         {tab === 'ledger' && showPaper && canWrite && <PaperEntry key={data.month} month={data.month} busy={busy} onDirty={setDirty}
           submit={(payment: PaperPayment) => mutate('/paper-entries', payment, '手入力の入金を登録しました。')} />}
-        <section className="panel work-panel">
-          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + navigation} data={data} tab={tab} unfinished={workspaceFilter} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
-          {tab === 'home' && <section>
-            <h2 data-work-heading tabIndex={-1}>業務メニュー</h2>
-            <div className="task-grid">{(['ledger', 'collect', 'owner', 'legal'] as const).map(id =>
-              <button className="task-card" key={id} onClick={() => go(id, false, true)}><strong>{tabs[id][0]}</strong><Icon name="arrow" /></button>)}
-            </div><p>問い合わせは右下のカスタマーサポートから確認できます。</p>
-          </section>}
-          {tab === 'legal' && <Legal account={account} onDirty={setDirty} />}
-          {tab === 'collect' && <Collect key={data.month} month={data.month} role={account.role} onDirty={setDirty} />}
+        {(tab !== 'home' && (!sales || legalDetail)) && <section className="panel work-panel">
+          {(tab === 'ledger' || tab === 'late') && <Ledger key={data.month + tab + filter} data={data} tab={tab} unfinished={filter === 'open'} busy={busy || !canWrite} onDirty={setDirty} onContact={(id, update) => mutate('/contacts/' + id, update, '電話対応を記録しました。')} />}
+          {legalDetail && <Legal key={tab + route.id + filter} account={account} onDirty={setDirty}
+            caseId={route.id} queue={filter} create={filter === 'new'} settingsOnly={tab === 'legal-settings'}
+            reviewing={tab === 'legal-review'} factsOnly={tab === 'legal-cases'} onDocument={() => go('legal', filter, route.id)}
+            onReview={() => go('legal-review', filter, route.id)} onCloseNew={() => move({ tab: 'legal-cases', month: data.month })}
+            onCase={(id, saved) => { if (saved) move({ tab: 'legal-cases', month: data.month, id }); else go(tab, filter, id); }} />}
+          {tab === 'collect' && <Collect key={data.month + filter} month={data.month} role={account.role} onDirty={setDirty}
+            initialFilter={filter as CollectFilter | undefined} />}
           {tab === 'owner' && <div className="actions owner-tabs" aria-label="送金明細の出力区分">
             {([['internal', '社内管理用一覧'], ['document', 'オーナー向け明細書']] as const).map(([id, label]) =>
               <button key={id} aria-pressed={ownerView === id} disabled={busy}
-                onClick={() => { if (ownerView !== id && mayLeave()) { setDirty(false); setOwnerView(id); } }}>{label}</button>)}
+                onClick={() => { if (ownerView !== id || filter === 'waiting') go('owner', id === 'document' ? id : undefined); }}>{label}</button>)}
           </div>}
           {tab === 'owner' && ownerView === 'document'
-            && <OwnerDocuments key={data.month} month={data.month} role={account.role} onDirty={setDirty} />}
-          {tab === 'owner' && ownerView === 'internal' && <Statements key={data.month + navigation} data={data} busy={busy} role={account.role} pendingOnly={workspaceFilter}
+            && <OwnerDocuments key={data.month + filter} month={data.month} role={account.role} onDirty={setDirty} waiting={filter === 'waiting'} />}
+          {tab === 'owner' && ownerView === 'internal' && <Statements key={data.month + filter} data={data} busy={busy} role={account.role}
+            initialStatus={filter === 'draft' || filter === 'pending' ? filter : 'all'}
             onAction={(action, rows) => mutate('/statement-actions', {
               action, revisions: Object.fromEntries(rows.map(row => [row.property_id, row.revision])),
               versions: Object.fromEntries(rows.map(row => [row.property_id, row.history[0]?.id ?? 0])),
             }, `${rows.length} 件の明細を更新しました。`)} />}
-          {tab === 'unknown' && <PaymentReview key={data.month + navigation} rows={data.review_cases} units={data.ledger}
+          {tab === 'unknown' && <PaymentReview key={data.month + filter} rows={data.review_cases} units={data.ledger}
             pending={data.review_pending} excluded={data.excluded_amount} busy={busy} writable={canWrite} onDirty={setDirty}
             submit={values => mutate('/payment-review', values, '照合結果を保存しました。')} />}
+          {tab === 'audit' && account.role === 'admin' && <ActivityLog />}
           {tab === 'imports' && <ImportHistory entries={data.imports} />}
           {tab === 'settings' && account.role === 'admin' && <details className="collect-editor">
             <summary>外部システム連携用の標準ファイル</summary>
@@ -559,7 +726,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
             submitRule={rule => mutate('/document-rules', rule, '収支・管理手数料を更新しました。')} />}
           {(tab === 'ledger' || tab === 'owner') && data.summary.unapplied_amount > 0 && <p className="foot">未充当の過入金 {yen(data.summary.unapplied_amount)}（送金集計の対象外）</p>}
           {tab === 'owner' && <p className="foot">試算明細です。実際の送金操作はありません。</p>}
-        </section>
+        </section>}
       </>}
     </main>
   </div>;
@@ -578,6 +745,7 @@ function App() {
     setError('');
     try {
       await post('/api/auth/logout');
+      history.replaceState(null, '', location.pathname);
       setAccount(null);
     } catch (cause) { setError((cause as Error).message); }
   }

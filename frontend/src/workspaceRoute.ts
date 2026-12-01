@@ -1,5 +1,5 @@
 export const views = ['home', 'ledger', 'late', 'collect', 'owner', 'legal-home', 'legal-cases', 'legal', 'legal-review',
-  'unknown', 'imports', 'audit', 'settings', 'legal-settings'] as const;
+  'unknown', 'imports', 'audit', 'aoba-report', 'settings', 'legal-settings'] as const;
 export type Tab = typeof views[number];
 export type WorkspaceRoute = { tab: Tab; month?: string; filter?: string; id?: number };
 export const isLegal = (tab: Tab) => tab.startsWith('legal');

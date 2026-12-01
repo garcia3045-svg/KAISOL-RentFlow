@@ -31,6 +31,7 @@ export function PaperEntry({ month, busy, submit, onDirty }: {
 
   return <section className="panel paper-panel" aria-label="紙明細の手入力">
     <h2>手入力フォーム</h2>
+    <p>紙の控えや画像PDFは、原本を確認して日付・金額・入居者を入力してください。OCRは未接続です。</p>
     {review && selected ? <div className="paper-review">
       <h2>登録内容の確認</h2>
       <p>{selected.property} {selected.room}号室 · {selected.name}</p>

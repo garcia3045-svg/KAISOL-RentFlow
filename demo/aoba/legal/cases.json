@@ -1,0 +1,53 @@
+[
+  {
+    "title": "架空中古マンション 正常書類",
+    "seller": "架空売主 青葉売1",
+    "buyer": "架空買主 青葉買1",
+    "property": "架空・青葉コート 102号室",
+    "price": 32800000,
+    "deposit": 1600000,
+    "contract_date": "2026-11-20",
+    "settlement_date": "2026-12-10",
+    "delivery_date": "2026-12-11",
+    "area": "72.40㎡",
+    "special": "設備表と鍵の引継ぎを決済時に書面で確認する。",
+    "assignee": "demo-accounting",
+    "examiner": "demo-reviewer",
+    "progress": "審査中",
+    "location": "架空住所 青葉モデル市 第1街区"
+  },
+  {
+    "title": "架空中古マンション 記載ミス",
+    "seller": "架空売主 青葉売2",
+    "buyer": "架空買主 青葉買2",
+    "property": "架空・青葉コート 202号室",
+    "price": 32800000,
+    "deposit": 1600000,
+    "contract_date": "2026-11-20",
+    "settlement_date": "2026-12-10",
+    "delivery_date": "2026-12-11",
+    "area": "72.40㎡",
+    "special": "設備表と鍵の引継ぎを決済時に書面で確認する。",
+    "assignee": "demo-accounting",
+    "examiner": "demo-reviewer",
+    "progress": "審査中",
+    "location": "架空住所 青葉モデル市 第2街区"
+  },
+  {
+    "title": "架空中古マンション 外部修正版",
+    "seller": "架空売主 青葉売3",
+    "buyer": "架空買主 青葉買3",
+    "property": "架空・青葉コート 302号室",
+    "price": 32800000,
+    "deposit": 1600000,
+    "contract_date": "2026-11-20",
+    "settlement_date": "2026-12-10",
+    "delivery_date": "2026-12-11",
+    "area": "72.40㎡",
+    "special": "設備表と鍵の引継ぎを決済時に書面で確認する。",
+    "assignee": "demo-accounting",
+    "examiner": "demo-reviewer",
+    "progress": "審査中",
+    "location": "架空住所 青葉モデル市 第3街区"
+  }
+]

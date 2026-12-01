@@ -385,3 +385,11 @@ th[scope=row]{background:transparent;color:var(--ink);font-size:inherit}
 .legal-file{position:relative;cursor:pointer}
 .legal-file input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .legal-file:focus-within{outline:3px solid #49b9a8;outline-offset:3px}
+
+@media print{
+  #root:has(.aoba-report) .workspace-content{height:auto;overflow:visible}
+  #root:has(.aoba-report) .global-header,#root:has(.aoba-report) .support-launch,
+  #root:has(.aoba-report) .support-window,.aoba-report .report-controls{display:none}
+  .workspace-redesign:has(.aoba-report),.workspace-redesign:has(.aoba-report) .panel{background:white;box-shadow:none}
+  .aoba-report .tablewrap{overflow:visible}
+}

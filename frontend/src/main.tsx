@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './style.css';
+import { MasterImport } from './MasterImport';
+import { AobaReport } from './AobaReport';
 import { Legal } from './Legal';
 import { Collect } from './Collect';
 import { BankImport } from './BankImport';
@@ -54,6 +56,7 @@ const tabs = {
   'legal-settings': ['テンプレート・審査設定', '設定'],
   unknown: ['照合要確認', '照合要確認'],
   imports: ['取り込み履歴', 'CSV取り込み履歴'],
+  'aoba-report': ['業務削減レポート', '計測'],
   audit: ['操作・認証履歴', '監査履歴'],
   settings: ['管理会社設定', '明細書・収支設定'],
 } as const;
@@ -460,6 +463,7 @@ function ActivityLog() {
 function Dashboard({ account, signOut }: { account: Account; signOut: () => void }) {
   const canWrite = account.role === 'admin' || account.role === 'accountant';
   const [months, setMonths] = useState<string[]>([]);
+  const [realistic, setRealistic] = useState(false);
   const [salesDate, setSalesDate] = useState<string | null>(null);
   const [data, setData] = useState<Result | null>(null);
   const accountKey = account.organization + '.' + account.username;
@@ -550,8 +554,8 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
 
   useEffect(() => {
     const controller = new AbortController();
-    request<{ months: string[]; sales_date: string | null }>('/api/months', { signal: controller.signal })
-      .then(catalog => { setMonths(catalog.months); setSalesDate(catalog.sales_date); })
+    request<{ months: string[]; sales_date: string | null; realistic: boolean }>('/api/months', { signal: controller.signal })
+      .then(catalog => { setMonths(catalog.months); setSalesDate(catalog.sales_date); setRealistic(catalog.realistic); })
       .catch(cause => { if (!controller.signal.aborted) { setError(cause.message); setBusy(false); } });
     return () => controller.abort();
   }, [reload]);
@@ -634,6 +638,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
                 <button onClick={() => go('audit')}>操作・認証履歴</button>
                 <button onClick={() => go('legal-settings')}>テンプレート・審査設定</button>
               </>}
+              {realistic && <button onClick={() => go('aoba-report')}>青葉デモ · 計測とレポート</button>}
               <button onClick={() => go('imports')}>取り込み・監査履歴</button>
               <button disabled={busy} onClick={() => { if (mayLeave()) signOut(); }}>ログアウト</button>
             </> : <><strong>通知</strong>
@@ -649,7 +654,7 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
     </header>
     <main ref={main}>
       <div className="page-heading">
-        <div>{salesDate && <p className="sales-label">営業デモ · 架空データ</p>}<h1>{heading}</h1>
+        <div>{salesDate && <p className="sales-label">{realistic ? '株式会社青葉不動産 · 架空営業デモ' : '営業デモ · 架空データ'}</p>}<h1>{heading}</h1>
           {!sales && data && <small>{data.portfolio.units}戸・オーナー{data.portfolio.owners}名{tab !== 'home' && `　|　基準日 ${data.as_of}`}</small>}
         </div>
         <div className="actions">
@@ -711,10 +716,12 @@ function Dashboard({ account, signOut }: { account: Account; signOut: () => void
           {tab === 'unknown' && <PaymentReview key={data.month + filter} rows={data.review_cases} units={data.ledger}
             pending={data.review_pending} excluded={data.excluded_amount} busy={busy} writable={canWrite} onDirty={setDirty}
             submit={values => mutate('/payment-review', values, '照合結果を保存しました。')} />}
+          {tab === 'aoba-report' && realistic && <AobaReport month={data.month} username={account.username} />}
           {tab === 'audit' && account.role === 'admin' && <ActivityLog />}
           {tab === 'imports' && <ImportHistory entries={data.imports} />}
           {tab === 'settings' && account.role === 'admin' && <details className="collect-editor">
-            <summary>外部システム連携用の標準ファイル</summary>
+            <summary>マスター取り込み・標準ファイル</summary>
+            <MasterImport onDirty={setDirty} onChange={() => setReload(value => value + 1)} />
             <p>RentFlowの標準列で出力します。外部APIや専用形式との連携は未接続です。</p>
             <div className="actions">{([['properties', '物件'], ['units', '入居者・部屋'], ['owners', 'オーナー'], ['receivables', '月次請求']] as const)
               .flatMap(([id, label]) => ['csv', 'xlsx'].map(format =>

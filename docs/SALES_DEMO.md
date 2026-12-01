@@ -63,3 +63,7 @@ FAQは登録済みの案内文です。AIモデル、GitHub Issue連携、自動
 ## 督促・法務の営業デモ
 
 [Collect・Legalの操作手順と架空書類](COLLECT_LEGAL.md)を参照してください。
+
+## 青葉不動産の実務シナリオ
+
+[開始方法・取り込みファイル・進行手順](AOBA_DEMO.md)

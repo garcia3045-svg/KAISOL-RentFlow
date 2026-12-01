@@ -9,6 +9,10 @@ from .demo import TENANTS
 FIXTURE_MONTHS = ("2026-11", "2026-10", "2026-09")
 
 
+def realistic_mode():
+    return os.environ.get("RENTFLOW_REALISTIC_DEMO") in {"empty", "loaded"}
+
+
 def demo_date():
     value = os.environ.get("RENTFLOW_SALES_DATE")
     return date.fromisoformat(value) if value else None

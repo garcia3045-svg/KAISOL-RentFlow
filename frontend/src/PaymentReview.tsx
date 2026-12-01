@@ -10,7 +10,7 @@ export type ReviewCase = {
 };
 
 const labels = { pending: '未処理', held: '保留', excluded: '対象外', matched: '手動照合済', automatic: '自動照合済' };
-const reasons: Record<string, string> = { unknown: '名義不明', ambiguous: '同一名義・候補複数', future: '基準日より後', out_of_period: '対象月外' };
+const reasons: Record<string, string> = { unknown: '名義不明', possible_duplicate: '同日・同名義・同額の入金あり', ambiguous: '同一名義・候補複数', future: '基準日より後', out_of_period: '対象月外' };
 const yen = (value: number) => new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' }).format(value);
 const jst = (value: string) => new Date(value).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
 

@@ -45,6 +45,7 @@ FIELDS = {
     "seller": "売主", "buyer": "買主", "property": "物件", "price": "売買価格", "deposit": "手付金",
     "contract_date": "契約日", "settlement_date": "決済日", "delivery_date": "引渡日", "special": "特約",
     "assignee": "担当者", "examiner": "宅建士",
+    "location": "物件所在地", "area": "専有面積", "remaining": "残代金",
 }
 DISCLAIMER = "架空案件の検証用 · ルール検査は法的判断や適法性の保証ではありません。"
 LIMITS = "比較範囲：抽出した文章と表セルの文字列。レイアウト、書式、画像、署名、ネイティブ変更履歴は対象外。"
@@ -129,7 +130,7 @@ def template(db, kind):
         "amendment": "第1条 架空の変更対象\n第2条 変更後の条件（変更内容を担当者が追記）",
     }
     return existing["body"] if existing else demo_clauses[kind] + "\n" + "\n".join(
-        f"{label}：{{{key}}}" for key, label in FIELDS.items())
+        f"{label}：{{{key}}}" for key, label in FIELDS.items() if key not in {"location", "area", "remaining"})
 
 
 def validate_template(body):
@@ -139,7 +140,15 @@ def validate_template(body):
 
 
 def render_template(db, kind, data):
-    return template(db, kind).format_map({key: data.get(key) if data.get(key) is not None else "" for key in FIELDS})
+    fields = {key: data.get(key) if data.get(key) is not None else "" for key in FIELDS}
+    if data.get("price") is not None and data.get("deposit") is not None and data.get("location"):
+        fields["remaining"] = data["price"] - data["deposit"]
+    source = template(db, kind)
+    if not db.execute("SELECT 1 FROM legal_templates WHERE kind=?", (kind,)).fetchone():
+        for key in ("location", "area", "remaining"):
+            if fields[key] != "":
+                source += f"\n{FIELDS[key]}：{{{key}}}"
+    return source.format_map(fields)
 
 
 def extracted_fields(content):
@@ -152,7 +161,7 @@ def extracted_fields(content):
 
 
 def normalized_field(key, value):
-    if key in {"price", "deposit"}:
+    if key in {"price", "deposit", "remaining"}:
         cleaned = re.sub(r"[¥￥円,\s]", "", value)
         return int(cleaned) if re.fullmatch(r"[0-9]{1,15}", cleaned) else None
     return " ".join(value.split())
@@ -173,6 +182,10 @@ class RuleReview:
         content = version_data["content"]
         fields = extracted_fields(content)
         required = ("seller", "buyer", "property", "price", "deposit", "contract_date", "settlement_date", "delivery_date", "special")
+        if case_data.get("location"):
+            required += ("location",)
+        if case_data.get("area"):
+            required += ("area",)
         issues = []
         if version_data["kind"] in {"contract", "disclosure"}:
             for key in required:
@@ -186,10 +199,26 @@ class RuleReview:
                 elif len(set(normalized_field(key, value) for value in values)) > 1:
                     issues.append(finding("duplicate", label, "同じ項目に異なる値が記載されています。", "major"))
                 elif normalized_field(key, values[0]) != (normalized_field(key, expected) if isinstance(expected, str) else expected):
-                    issues.append(finding("mismatch", label, "本文と案件情報が一致しません。", "major", f"{label}：{expected}", marker=values))
+                    issues.append(finding("mismatch", label, f"案件台帳の登録値は「{expected}」です。", "major", f"{label}：{expected}", marker=values))
             amounts = [normalized_field(key, fields.get(FIELDS[key], [""])[0]) for key in ("price", "deposit")]
             if all(value is not None for value in amounts) and (amounts[0] <= 0 or amounts[1] > amounts[0]):
                 issues.append(finding("money", "売買価格・手付金", "売買価格が正で、手付金が売買価格以下か確認してください。", "major"))
+            if case_data.get("location") or "残代金" in fields:
+                remaining = normalized_field("remaining", fields.get("残代金", [""])[0])
+                price, deposit = case_data.get("price"), case_data.get("deposit")
+                if price is not None and deposit is not None:
+                    expected = price - deposit
+                    document_amount = amounts[0] - amounts[1] if all(value is not None for value in amounts) else None
+                    if remaining != expected or (document_amount is not None and remaining != document_amount):
+                        reason = f"案件台帳の売買価格 {price:,} 円 − 手付金 {deposit:,} 円 = {expected:,} 円。"
+                        if document_amount is not None:
+                            reason += f"本文内の売買価格 − 手付金は {document_amount:,} 円です。"
+                        candidate = f"残代金：{expected}" if remaining != expected else None
+                        issues.append(finding("remaining", "残代金", reason, "major", candidate,
+                                              marker=[remaining, document_amount]))
+            if any(fields.get("専門家確認事項", [])):
+                issues.append(finding("expert_clause", "専門家確認事項",
+                                      "特約の適用条件・当事者の負担を専門家が確認してください。", "expert"))
             dates = [fields.get(FIELDS[key], [""])[0] for key in ("contract_date", "settlement_date", "delivery_date")]
             if all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in dates) and dates != sorted(dates):
                 issues.append(finding("dates", "契約日・決済日・引渡日", "案件の予定順と異なります。例外は担当者が確認してください。", "major"))
@@ -197,7 +226,7 @@ class RuleReview:
                 issues.append(finding("no_counterpart", "契約書・重説", "比較相手の最新版がありません。", "major"))
             else:
                 other_fields = extracted_fields(counterpart["content"])
-                for key in required[:-1]:
+                for key in (key for key in required if key != "special"):
                     label = FIELDS[key]
                     own = fields.get(label, [""])[0]
                     other = other_fields.get(label, [""])[0]
@@ -212,8 +241,13 @@ class RuleReview:
                     issues.append(finding("amendment_missing", FIELDS[key], "変更案の確認項目が未入力です。", "major"))
         standard = version_data["standard"]
         if content.strip() != standard.strip():
-            expected_lines = set(line.strip() for line in standard.splitlines() if line.strip())
-            actual_lines = set(line.strip() for line in content.splitlines() if line.strip())
+            data_labels = set(FIELDS.values()) | {"専門家確認事項"}
+            ignored_titles = {title + "（営業デモ専用）" for title in KINDS.values()}
+            def clauses(text):
+                return {line.strip() for line in text.splitlines() if line.strip()
+                        and re.split(r"[:：]", line, maxsplit=1)[0].strip() not in data_labels
+                        and line.strip() not in ignored_titles}
+            expected_lines, actual_lines = clauses(standard), clauses(content)
             if expected_lines != actual_lines:
                 issues.append(finding("standard", "本文", "生成時点の標準テンプレートと差異があります。", "expert"))
         for rule in rules:

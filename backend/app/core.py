@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
+from unicodedata import normalize
 
 @dataclass(frozen=True)
 class Tenant:
@@ -33,7 +34,9 @@ class Property:
     owner: str
     fee_rate_basis_points: int
 
-def normalize_name(value: str) -> str:
+def normalize_name(value: str, *, width=False) -> str:
+    if width:
+        value = normalize("NFKC", value)
     return re.sub(r"[\s　・･._-]", "", value).casefold()
 
 CSV_COLUMNS = ("id", "date", "payer", "amount")
@@ -97,25 +100,30 @@ def parse_payments_csv(content: bytes, headers: tuple[str, ...] | None = CSV_COL
             raise ValueError(f"Invalid payment row {len(payments)+2}: {exc}") from exc
     return payments
 
-def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str, *, decisions=None, aliases=None) -> dict:
+def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[Property], as_of: str, *, decisions=None, aliases=None, width=False, review_repeats=False) -> dict:
     cutoff = date.fromisoformat(as_of)
     due_dates = {t.id: date.fromisoformat(t.due_date) for t in tenants}
     names = defaultdict(set)
     for t in tenants:
         for name in (t.name, *t.aliases):
-            names[normalize_name(name)].add(t.id)
+            names[normalize_name(name, width=width)].add(t.id)
     decisions = decisions or {}
     aliases = aliases or {}
     matched = defaultdict(list)
     unresolved = []
     excluded_amount = 0
     seen = set()
+    signatures = set()
     for p in payments:
         if p.id in seen:
             raise ValueError("Duplicate payment ID")
         seen.add(p.id)
+        payer = normalize_name(p.payer, width=width)
+        signature = (p.date, payer, p.amount)
+        repeated = signature in signatures
+        signatures.add(signature)
         decision = decisions.get(p.id)
-        candidates = names.get(normalize_name(p.payer), set()) | (aliases.get(p.id, set()) & due_dates.keys())
+        candidates = names.get(payer, set()) | (aliases.get(p.id, set()) & due_dates.keys())
         if decision:
             if decision["disposition"] == "excluded":
                 excluded_amount += p.amount
@@ -127,6 +135,8 @@ def reconcile(tenants: list[Tenant], payments: list[Payment], properties: list[P
             reason = "future"
         elif decision and decision["disposition"] in {"held", "pending"}:
             reason = decision["disposition"]
+        elif review_repeats and repeated and not decision:
+            reason = "possible_duplicate"
         elif len(candidates) != 1:
             reason = "ambiguous" if candidates else "unknown"
         else:

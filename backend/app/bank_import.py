@@ -18,6 +18,14 @@ from .core import parse_payments_csv
 def read(filename, raw, headers):
     if filename.lower().endswith(".csv"):
         return parse_payments_csv(raw, headers)
+    return parse_payments_csv(tabular_bytes(filename, raw), headers)
+
+
+def tabular_bytes(filename, raw):
+    if filename.lower().endswith(".csv"):
+        if len(raw) > 2_000_000:
+            raise ValueError("CSVファイルは2 MBまでです。")
+        return raw
     if not filename.lower().endswith(".xlsx"):
         raise ValueError("CSVまたはExcel（.xlsx）を選択してください。")
     if len(raw) > 2_000_000:
@@ -55,7 +63,7 @@ def read(filename, raw, headers):
                     continue
                 writer.writerow([value.date().isoformat() if isinstance(value, datetime)
                                  else value.isoformat() if isinstance(value, date) else value for value in values])
-            return parse_payments_csv(output.getvalue().encode(), headers)
+            return output.getvalue().encode()
         finally:
             workbook.close()
     except (BadZipFile, DefusedXmlException, InvalidFileException, KeyError, TypeError, SyntaxError, OSError, OverflowError, IndexError) as exc:

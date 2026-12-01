@@ -232,3 +232,5 @@ backend/instance/
 
 # Local sales demo runtime, generated accounts and backups
 .sales-demo/
+
+.sales-demo-aoba-*/

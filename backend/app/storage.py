@@ -198,11 +198,15 @@ def read_snapshot(db, month: str) -> dict:
     """, (start, end)))
     if today:
         payment_rows = [row for row in payment_rows if row["date"] <= cutoff or not row["id"].startswith("seed-")]
+    realistic = sales.realistic_mode()
+    if realistic:
+        # A later import with an earlier-looking bank ID must not take precedence over an existing receipt.
+        payment_rows.sort(key=lambda row: (row["date"], row["payment_rowid"]))
     history, aliases = review.inputs(db, month, payment_rows)
     payments = [Payment(row["id"], row["date"], row["payer"], row["amount"]) for row in payment_rows]
     result = reconcile(tenants, payments, properties, cutoff,
                        decisions={pid: entries[0] for pid, entries in history.items()}, aliases=aliases,
-                       width=sales.realistic_mode(), review_repeats=sales.realistic_mode())
+                       width=realistic, review_repeats=realistic)
     result["review_cases"] = review.cases(result, payment_rows, tenants, history, aliases)
     result["reconciliation_version"] = db.execute("SELECT COALESCE(MAX(id), 0) FROM payment_review").fetchone()[0]
     result["review_pending"] = sum(row["status"] == "pending" for row in result["review_cases"])

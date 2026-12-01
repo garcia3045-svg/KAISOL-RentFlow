@@ -188,3 +188,16 @@ def test_contract_files_findings_correction_and_approval(aoba):
     report = client.get(f"/api/aoba/report/{MONTH}").json()
     assert report["counts"]["legal_repairs"] == 1
     print("AOBA_LEGAL", mode, len(actual), json.dumps(report["timings"], ensure_ascii=False))
+
+
+@pytest.mark.parametrize("aoba", ["loaded"], indirect=True)
+def test_later_duplicate_never_displaces_existing_receipt(aoba, tmp_path):
+    client, _, _ = aoba
+    file = tmp_path / "later-import.csv"
+    file.write_text("id,date,payer,amount\n000-earlier-sorting,2026-11-24,アオバ005,67000\n", encoding="utf-8")
+    preview = upload(client, PATH + "/import-preview", file)
+    assert preview.status_code == 200 and preview.json()["rows"][0]["reason"] == "possible_duplicate"
+    result = upload(client, PATH + "/imports", file, {"preview_token": preview.json()["token"]})
+    assert result.status_code == 200
+    paid = next(row for row in result.json()["ledger"] if row["id"] == "AU005")
+    assert paid["payment_ids"] == ["AB-2026-11-005"]

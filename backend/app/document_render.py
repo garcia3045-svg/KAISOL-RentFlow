@@ -38,7 +38,7 @@ def pdf(documents):
     return stream.getvalue()
 
 
-def word(title, lines, logo=None):
+def word(title, lines, logo=None, *, paginate=False):
     output = BytesIO()
     document = Document()
     section = document.sections[0]
@@ -49,7 +49,11 @@ def word(title, lines, logo=None):
     if logo:
         document.add_picture(BytesIO(logo), width=Mm(18))
     document.add_heading(title, 0)
-    for line in lines:
-        document.add_paragraph(str(line))
+    pages = lines if paginate else [lines]
+    for index, page in enumerate(pages):
+        if index:
+            document.add_page_break()
+        for line in page:
+            document.add_paragraph(str(line))
     document.save(output)
     return output.getvalue()

@@ -11,6 +11,9 @@ const today = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
 const servers = Array.isArray(base.webServer) ? base.webServer : [];
 export default defineConfig({
   ...base,
+  // All three viewport projects use the same writable demo database.
+  workers: 1,
+  reporter: process.env.CI ? [['list'], ['github']] : 'list',
   testIgnore: [],
   testMatch: '**/sales.spec.ts',
   projects: [...(base.projects ?? []), { name: 'tablet', use: { ...devices['iPad (gen 7)'], browserName: 'chromium' } }],

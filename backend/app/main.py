@@ -10,11 +10,12 @@ from fastapi.exceptions import RequestValidationError
 from .core import CSV_COLUMNS, parse_payments_csv, reconcile
 from .spreadsheet import csv_cell
 from .demo import TENANTS, PAYMENTS, PROPERTIES
-from . import auth, bank_import, collect_api, customer_success as cs, exchange, exports, legal_api, owner_documents as documents, owner_output, sales, storage, workflow
+from . import auth, bank_import, collect_api, customer_success as cs, demo_report, exchange, exports, legal_api, master_api, owner_documents as documents, owner_output, sales, storage, workflow
 from datetime import date
 import csv
 import os
 import io
+from time import perf_counter
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -50,12 +51,19 @@ async def workspace(request: Request, call_next):
             request.state.account = account
             token = storage.organization.set(account["organization"])
             try:
+                started = perf_counter()
                 response = await call_next(request)
+                elapsed_ms = (perf_counter() - started) * 1000
                 route = getattr(request.scope.get("route"), "path", None)
                 if (request.method != "GET" or response.status_code == 403
                         or path.endswith((".pdf", ".xlsx", ".csv", ".zip"))):
                     await run_in_threadpool(auth.activity, account["username"], account["organization"],
                                             f"{request.method} {route or 'unknown'}", response.status_code)
+                if (sales.realistic_mode() and route and
+                        (group := demo_report.section(path, request.method))):
+                    with storage.connect() as db:
+                        demo_report.record(db, group, route, response.status_code, elapsed_ms,
+                                           int(response.headers.get("X-RentFlow-Document-Count", "0")))
             finally:
                 storage.organization.reset(token)
             response.headers["Cache-Control"] = "no-store"
@@ -161,7 +169,7 @@ def check_month(month: str):
 
 @app.get("/api/months", dependencies=[Depends(ledger_reader)])
 def months():
-    return {"months": sales.months(), "sales_date": sales.demo_date()}
+    return {"months": sales.months(), "sales_date": sales.demo_date(), "realistic": sales.realistic_mode()}
 
 
 @app.get("/api/months/{month}", dependencies=[Depends(ledger_reader)])
@@ -615,6 +623,7 @@ def download_owner_document(month: str, owner_id: str, extension: str, account=D
     render, media = owner_output.RENDERS[extension]
     return Response(render(document), media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{owner_output.file_name(document, extension)}"',
+        "X-RentFlow-Document-Count": "1",
     })
 
 
@@ -638,6 +647,7 @@ def download_owner_batch(
             raise document_error(exc) from exc
     return Response(owner_output.package(payload, extension), media_type="application/zip", headers={
         "Content-Disposition": f'attachment; filename="rentflow-owners-{month}-{extension}.zip"',
+        "X-RentFlow-Document-Count": str(len(payload)),
     })
 
 
@@ -650,6 +660,17 @@ def canonical_exchange(dataset: Literal["properties", "units", "owners", "receiv
     return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="rentflow-{dataset}.{extension}"'})
 
 
+@app.get("/api/aoba/report/{month}", dependencies=[Depends(ledger_reader)])
+def aoba_report(month: str):
+    if not sales.realistic_mode():
+        raise HTTPException(404, "青葉デモ専用です。")
+    check_month(month)
+    with storage.connect() as db:
+        db.execute("BEGIN")
+        return demo_report.summarize(db, month, storage.read_snapshot(db, month))
+
+
+app.include_router(master_api.routes(admin_account))
 app.include_router(collect_api.routes(ledger_reader, ledger_writer, admin_account))
 app.include_router(legal_api.routes(ledger_reader, ledger_writer, admin_account))
 

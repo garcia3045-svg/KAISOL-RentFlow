@@ -5,7 +5,7 @@ type Kind = 'contract' | 'disclosure' | 'special' | 'amendment';
 type Case = {
   id?: number; revision: number; title: string; seller: string; buyer: string; property: string;
   price: number | null; deposit: number | null; contract_date: string | null; settlement_date: string | null;
-  delivery_date: string | null; special: string; assignee: string; examiner: string; progress: string;
+  delivery_date: string | null; special: string; location?: string; area?: string; assignee: string; examiner: string; progress: string;
 };
 type Version = { id: number; kind: Kind; number: number; status: string; reason: string; actor: string; created_at: string };
 type Issue = {
@@ -31,7 +31,7 @@ const JST = (value: string) => new Date(value.replace(' ', 'T') + 'Z').toLocaleS
 const root = '/api/legal';
 const fields = [
   ['title', '案件名'], ['seller', '売主'], ['buyer', '買主'], ['property', '物件'],
-  ['price', '売買価格（円）'], ['deposit', '手付金（円）'], ['contract_date', '契約日'],
+  ['location', '物件所在地'], ['area', '専有面積'], ['price', '売買価格（円）'], ['deposit', '手付金（円）'], ['contract_date', '契約日'],
   ['settlement_date', '決済日'], ['delivery_date', '引渡日'], ['special', '特約事項'],
 ] as const;
 const blankCase = (): Case => ({
@@ -298,11 +298,13 @@ export function Legal({ account, onDirty, caseId, queue, create, settingsOnly, r
                 <button onClick={() => {
                   const editor = window.document.querySelector<HTMLTextAreaElement>('[aria-label="書類本文"]');
                   const start = editor?.value.indexOf(issue.target) ?? -1;
-                  if (editor && start >= 0) {
+                  if (editor) {
                     setPane('editor');
-                    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(start, start + issue.target.length); });
+                    requestAnimationFrame(() => {
+                      editor.focus(); editor.setSelectionRange(Math.max(0, start), start < 0 ? 0 : start + issue.target.length);
+                    });
                   }
-                }}>本文の箇所へ</button>
+                }}>{document.content.includes(issue.target) ? '本文の箇所へ' : '本文を開く'}</button>
                 {document.id === latest && !['approved', 'finalized'].includes(document.status) &&
                   ([[writer && Boolean(issue.candidate), 'adopt', '候補を採用'], [writer, 'reject', '候補を却下'],
                     [reviewer && detail.examiner === account.username, 'resolve', '確認済みと記録']] as const).filter(([allowed]) => allowed)

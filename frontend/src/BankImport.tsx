@@ -12,7 +12,7 @@ const labels: Record<ImportStatus, string> = {
   matched: '照合済', duplicate: '重複', unresolved: '照合不能', mismatch: '金額不一致',
 };
 const fields = ['取引ID列', '入金日列', '振込名義列', '金額列'];
-const explanations: Record<string, string> = { unknown: '名義不明', ambiguous: '候補複数', future: '基準日より後' };
+const explanations: Record<string, string> = { unknown: '名義不明', possible_duplicate: '同日・同名義・同額の入金あり', ambiguous: '候補複数', future: '基準日より後' };
 const yen = (amount: number) => '¥' + amount.toLocaleString('ja-JP');
 
 export function BankImport({ month, sample, submit, close, onDirty }: {

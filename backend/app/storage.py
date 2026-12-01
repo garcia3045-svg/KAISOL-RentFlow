@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from . import collect, customer_success, legal, owner_documents, review, sales, workflow
+from . import collect, customer_success, demo_report, legal, master_import, owner_documents, review, sales, workflow
 from .core import Payment, Property, Tenant, reconcile
 from .demo import PAYMENTS, PROPERTIES, TENANTS
 
@@ -68,13 +68,17 @@ def connect():
 
 def initialize():
     with connect() as db:
-        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA + review.SCHEMA + owner_documents.SCHEMA + collect.SCHEMA + legal.SCHEMA)
+        db.executescript(SCHEMA + workflow.SCHEMA + customer_success.SCHEMA + review.SCHEMA + owner_documents.SCHEMA + collect.SCHEMA + legal.SCHEMA + master_import.SCHEMA + demo_report.SCHEMA)
         db.execute("BEGIN IMMEDIATE")
         db.execute("""
             INSERT INTO payment_sequence (payment_id)
             SELECT p.id FROM payments p LEFT JOIN payment_sequence s ON s.payment_id=p.id
             WHERE s.id IS NULL ORDER BY p.rowid
         """)
+        if sales.realistic_mode():
+            from . import realistic
+            realistic.initialize(db, organization.get())
+            return
         if not db.execute("SELECT 1 FROM owners LIMIT 1").fetchone():
             seed_portfolio(db)
         seed_months(db)
@@ -113,7 +117,10 @@ def seed_portfolio(db):
 
 
 def seed_months(db):
-    units = db.execute("SELECT id, alias FROM units ORDER BY rowid").fetchall()
+    units = db.execute("""
+        SELECT u.id,u.alias,t.rent,t.common_fee,t.due_day FROM units u
+        LEFT JOIN unit_rent_terms t ON t.unit_id=u.id ORDER BY u.rowid
+    """).fetchall()
     rents = {t.id: t.expected for t in TENANTS}
     today = sales.demo_date()
     for month in sales.months():
@@ -125,9 +132,13 @@ def seed_months(db):
         if today is None and month == "2026-11":
             seed.extend(PAYMENTS)
         for index, unit in enumerate(units, start=1):
-            amount = rents.get(unit["id"], 60_000 + (index % 40) * 1_000)
+            imported = unit["rent"] is not None
+            amount = unit["rent"] + unit["common_fee"] if imported else rents.get(unit["id"], 60_000 + (index % 40) * 1_000)
+            due_day = unit["due_day"] if imported else 28
             db.execute("INSERT INTO receivables VALUES (?, ?, ?, ?)",
-                       (month, unit["id"], amount, f"{month}-28"))
+                       (month, unit["id"], amount, f"{month}-{due_day:02}"))
+            if imported:
+                continue
             if today is None and month == "2026-11" and index <= len(TENANTS):
                 continue
             if today and unit["id"] in {"t3", "t5"}:
@@ -187,10 +198,15 @@ def read_snapshot(db, month: str) -> dict:
     """, (start, end)))
     if today:
         payment_rows = [row for row in payment_rows if row["date"] <= cutoff or not row["id"].startswith("seed-")]
+    realistic = sales.realistic_mode()
+    if realistic:
+        # A later import with an earlier-looking bank ID must not take precedence over an existing receipt.
+        payment_rows.sort(key=lambda row: (row["date"], row["payment_rowid"]))
     history, aliases = review.inputs(db, month, payment_rows)
     payments = [Payment(row["id"], row["date"], row["payer"], row["amount"]) for row in payment_rows]
     result = reconcile(tenants, payments, properties, cutoff,
-                       decisions={pid: entries[0] for pid, entries in history.items()}, aliases=aliases)
+                       decisions={pid: entries[0] for pid, entries in history.items()}, aliases=aliases,
+                       width=realistic, review_repeats=realistic)
     result["review_cases"] = review.cases(result, payment_rows, tenants, history, aliases)
     result["reconciliation_version"] = db.execute("SELECT COALESCE(MAX(id), 0) FROM payment_review").fetchone()[0]
     result["review_pending"] = sum(row["status"] == "pending" for row in result["review_cases"])

@@ -8,7 +8,7 @@ process.env.RENTFLOW_E2E_CS_PASSWORD ??= randomBytes(24).toString('base64url');
 
 export default defineConfig({
   testDir: './tests',
-  testIgnore: '**/sales.spec.ts',
+  testIgnore: ['**/sales.spec.ts', '**/aoba.spec.ts'],
   use: {
     baseURL: 'http://127.0.0.1:5174',
     launchOptions: { executablePath: process.env.RENTFLOW_CHROMIUM },

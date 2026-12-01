@@ -1,0 +1,24 @@
+{
+  "property_count": 25,
+  "unit_count": 300,
+  "registered_owners": 30,
+  "owners_with_properties": 24,
+  "bank_rows": 296,
+  "automatically_assigned": 291,
+  "pending": {
+    "AB-2026-11-002": "unknown",
+    "AB-2026-11-005-R": "possible_duplicate",
+    "AB-2026-11-006": "unknown",
+    "AB-2026-11-007": "unknown",
+    "AB-2026-11-009": "unknown"
+  },
+  "overdue_units": ["AU002", "AU003", "AU006", "AU007", "AU008", "AU009", "AU010", "AU011", "AU012", "AU013"],
+  "legal_bad_contract": {
+    "mismatch": ["売主", "買主", "売買価格", "手付金", "契約日", "決済日", "引渡日", "物件所在地", "専有面積"],
+    "missing": ["物件"],
+    "remaining": ["残代金"],
+    "dates": ["契約日・決済日・引渡日"],
+    "cross": ["売主", "買主", "物件", "売買価格", "手付金", "契約日", "決済日", "引渡日", "物件所在地", "専有面積"],
+    "expert_clause": ["専門家確認事項"]
+  }
+}

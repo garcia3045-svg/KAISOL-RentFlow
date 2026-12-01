@@ -43,13 +43,13 @@ test('walks the sales presentation from bank reconciliation to an approved devel
     if (focus) await page.locator(focus).evaluate(element => element.scrollIntoView({ block: 'center' }));
     await page.screenshot({ path: `${redesign}/${name}.png`, scale: 'css', animations: 'disabled' });
   }
-  await expect(page.getByRole('button', { name: /^SMS督促待ち/ })).not.toContainText('—');
+  await expect(page.getByRole('button', { name: /^SMS督促待ち/ }).locator('strong')).toHaveText(/^\d+$/);
   await capture(info.project.name === 'desktop' ? '01-rental-home' : info.project.name === 'mobile' ? '09-rental-mobile' : '10-rental-tablet', true);
   const currentMonth = today.slice(0, 7);
   const collectMonth = await monthSelect.locator('option').nth(info.project.name === 'desktop' ? 1 : 2).getAttribute('value');
   await monthSelect.selectOption(collectMonth!);
   const smsQueue = page.getByRole('button', { name: /^SMS督促待ち/ });
-  await expect(smsQueue).not.toContainText('—');
+  await expect(smsQueue.locator('strong')).toHaveText(/^\d+$/);
   const smsCount = Number(await smsQueue.locator('strong').textContent());
   await smsQueue.click();
   await expect(page.getByLabel('督促対象', { exact: true })).toHaveValue('sms-wait');

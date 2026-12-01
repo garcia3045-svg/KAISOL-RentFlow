@@ -1,5 +1,10 @@
 """Audited decisions for bank entries and prospective payer aliases."""
+from . import sales
 from .core import normalize_name
+
+
+def payer_name(value):
+    return normalize_name(value, width=sales.realistic_mode())
 from .workflow import Conflict
 
 SCHEMA = """
@@ -38,7 +43,7 @@ def inputs(db, month, payments):
     active = {}
     for payment in payments:
         matched = {
-            row["unit_id"] for row in aliases.get(normalize_name(payment["payer"]), [])
+            row["unit_id"] for row in aliases.get(payer_name(payment["payer"]), [])
             if row["after_rowid"] < payment["payment_rowid"]
             and (row["through_rowid"] is None or payment["payment_rowid"] <= row["through_rowid"])
         }
@@ -54,11 +59,11 @@ def cases(result, payments, tenants, history, aliases):
     fragments = {}
     for tenant in tenants:
         for name in (tenant.name, *tenant.aliases):
-            normalized = normalize_name(name)
+            normalized = payer_name(name)
             names.setdefault(normalized, set()).add(tenant.id)
             if len(normalized) >= 4:
                 fragments.setdefault(normalized[:4], set()).add(tenant.id)
-        family = normalize_name(tenant.name.split()[0]) if tenant.name.split() else ""
+        family = payer_name(tenant.name.split()[0]) if tenant.name.split() else ""
         if len(family) >= 2 and any(character.isalpha() for character in family):
             fragments.setdefault(family, set()).add(tenant.id)
     rows = []
@@ -70,7 +75,7 @@ def cases(result, payments, tenants, history, aliases):
             continue
         current = decisions[0] if decisions else None
         unit = assigned.get(pid)
-        name = normalize_name(payment["payer"])
+        name = payer_name(payment["payer"])
         suggestions = names.get(name, set()) | aliases.get(pid, set())
         if unknown and not suggestions and name:
             for fragment, unit_ids in fragments.items():
@@ -99,7 +104,7 @@ def apply(db, month, actor, result, body):
     assigned = body.unit_id if body.action == "matched" else None
     if body.action == "matched" and (assigned not in valid_units or case["date"] > result["as_of"]):
         raise Conflict("基準日までに入金された対象月の契約を選択してください。")
-    if body.register_alias and (not assigned or not normalize_name(case["payer"])):
+    if body.register_alias and (not assigned or not payer_name(case["payer"])):
         raise Conflict("名義登録には照合先と有効な振込名義が必要です。")
     boundary = db.execute("SELECT COALESCE(MAX(id), 0) FROM payment_sequence").fetchone()[0]
     previous_alias = case["history"][0]["alias_id"] if case["history"] else None
@@ -111,11 +116,11 @@ def apply(db, month, actor, result, body):
     if body.register_alias and not alias_id:
         if not db.execute("""
             SELECT 1 FROM payer_aliases WHERE normalized=? AND unit_id=? AND through_rowid IS NULL
-        """, (normalize_name(case["payer"]), assigned)).fetchone():
+        """, (payer_name(case["payer"]), assigned)).fetchone():
             alias_id = db.execute("""
                 INSERT INTO payer_aliases (payer, normalized, unit_id, after_rowid, payment_id, actor)
                 VALUES (?, ?, ?, ?, ?, ?)
-            """, (case["payer"], normalize_name(case["payer"]), assigned, boundary, case["id"], actor)).lastrowid
+            """, (case["payer"], payer_name(case["payer"]), assigned, boundary, case["id"], actor)).lastrowid
     return db.execute("""
         INSERT INTO payment_review (month, payment_id, disposition, unit_id, reason, actor, alias_id)
         VALUES (?, ?, ?, ?, ?, ?, ?)

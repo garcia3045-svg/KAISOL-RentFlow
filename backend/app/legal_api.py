@@ -28,6 +28,8 @@ class CaseData(BaseModel):
     settlement_date: date | None = None
     delivery_date: date | None = None
     special: str = Field(default="", max_length=220)
+    location: str = Field(default="", max_length=200)
+    area: str = Field(default="", max_length=60)
     assignee: str = Field(default="", max_length=60)
     examiner: str = Field(default="", max_length=60)
     progress: Literal["準備中", "審査中", "決済待ち", "完了"] = "準備中"

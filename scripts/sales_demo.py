@@ -132,7 +132,7 @@ def exclusive_port(port):
         yield
 
 
-def smoke_check(url, credentials):
+def smoke_check(url, credentials, aoba=None):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
     with opener.open(url, timeout=5) as response:
         if response.status != 200 or not response.headers.get("Content-Security-Policy"):
@@ -150,12 +150,13 @@ def smoke_check(url, credentials):
     with opener.open(url + "/api/months", timeout=5) as response:
         month = json.load(response)["months"][0]
     with opener.open(url + "/api/months/" + month, timeout=5) as response:
-        if json.load(response)["portfolio"] != {"units": 300, "owners": 30}:
+        expected = {"units": 0, "owners": 0} if aoba == "empty" else {"units": 300, "owners": 30}
+        if json.load(response)["portfolio"] != expected:
             raise ValueError("営業デモの架空データを確認できません。")
-    print("起動確認完了: ログイン、日付連動台帳、架空300戸・30名", flush=True)
+    print(f"起動確認完了: ログイン・台帳 {expected['units']}戸／{expected['owners']}名", flush=True)
 
 
-def serve(work, port, open_browser, smoke=False):
+def serve(work, port, open_browser, smoke=False, aoba=None):
     python = setup(work)
     data = work / "data"
     credentials = prepare_data(data)
@@ -166,6 +167,11 @@ def serve(work, port, open_browser, smoke=False):
         "RENTFLOW_INSECURE_LOCAL": "1", "RENTFLOW_SALES_DATE": today.isoformat(),
         "RENTFLOW_STATIC_DIR": str(ROOT / "frontend/dist"),
     }
+    if aoba:
+        environ.update(RENTFLOW_REALISTIC_DEMO=aoba, RENTFLOW_SALES_DATE="2026-11-30")
+        print(f"青葉営業デモ（{aoba}） 入力ファイル: {ROOT / 'demo' / 'aoba'}", flush=True)
+    else:
+        environ.pop("RENTFLOW_REALISTIC_DEMO", None)
     url = f"http://{HOST}:{port}"
     print(f"KAISOL RentFlow: {url}\nログイン情報: {credentials}\n終了: Ctrl+C", flush=True)
     server = subprocess.Popen([python, "-m", "uvicorn", "app.main:app", "--host", HOST, "--port", str(port)],
@@ -183,7 +189,7 @@ def serve(work, port, open_browser, smoke=False):
         else:
             raise ValueError("デモの起動がタイムアウトしました。")
         if smoke:
-            smoke_check(url, credentials)
+            smoke_check(url, credentials, aoba)
             return 0
         if open_browser:
             webbrowser.open(url)
@@ -206,17 +212,20 @@ def main():
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--aoba", choices=("empty", "loaded"), help="独立した青葉営業デモ A / B")
     args = parser.parse_args()
+    work = ROOT / f".sales-demo-aoba-{args.aoba}" if args.aoba else WORK
+    port = {"empty": 8766, "loaded": 8767}.get(args.aoba, PORT)
     if (args.action == "restore") != bool(args.source):
         parser.error("restore にはバックアップディレクトリを1つ指定してください。")
     if args.smoke and args.action != "start":
         parser.error("--smoke は start でのみ使用できます。")
     try:
-        WORK.mkdir(exist_ok=True)
-        with exclusive_port(PORT):
+        work.mkdir(exist_ok=True)
+        with exclusive_port(port):
             if args.action == "start":
-                return serve(WORK, PORT, not args.no_browser, args.smoke)
-            result = maintain(WORK, args.action, args.source)
+                return serve(work, port, not args.no_browser, args.smoke, args.aoba)
+            result = maintain(work, args.action, args.source)
             print(f"完了: {result}" if result else "初期化対象のデモデータはありません。")
     except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as exc:
         print(f"KAISOL RentFlow: {exc}", file=sys.stderr)

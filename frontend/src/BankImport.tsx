@@ -15,8 +15,8 @@ const fields = ['取引ID列', '入金日列', '振込名義列', '金額列'];
 const explanations: Record<string, string> = { unknown: '名義不明', ambiguous: '候補複数', future: '基準日より後' };
 const yen = (amount: number) => '¥' + amount.toLocaleString('ja-JP');
 
-export function BankImport({ month, sample, submit, close }: {
-  month: string; sample: boolean; submit: (body: FormData, message: string) => Promise<void>; close: () => void;
+export function BankImport({ month, sample, submit, close, onDirty }: {
+  onDirty: (dirty: boolean) => void; month: string; sample: boolean; submit: (body: FormData, message: string) => Promise<void>; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [columns, setColumns] = useState(['id', 'date', 'payer', 'amount']);
@@ -27,6 +27,7 @@ export function BankImport({ month, sample, submit, close }: {
   const [error, setError] = useState('');
 
   useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => { onDirty(Boolean(file || custom)); }, [file, custom, onDirty]);
 
   function payload(selected: File) {
     const body = new FormData();
@@ -46,9 +47,9 @@ export function BankImport({ month, sample, submit, close }: {
   }
 
   return <dialog ref={dialog} className="import-dialog" aria-labelledby="bank-title"
-    onCancel={event => { event.preventDefault(); if (!busy && (!file || window.confirm('選択したファイルを破棄しますか？'))) close(); }}>
+    onCancel={event => { event.preventDefault(); if (!busy && ((!file && !custom) || window.confirm('選択したファイルを破棄しますか？'))) close(); }}>
     <div className="toolbar"><div><h2 id="bank-title">銀行明細の取り込み</h2><p>対象月 {month} · CSV / Excel（.xlsx）</p></div>
-      <button onClick={() => { if (!file || window.confirm('選択したファイルを破棄しますか？')) close(); }} disabled={busy}>閉じる</button>
+      <button onClick={() => { if ((!file && !custom) || window.confirm('選択したファイルを破棄しますか？')) close(); }} disabled={busy}>閉じる</button>
     </div>
     <div className="actions">
       <label className="primary file-action">CSV・Excelを選択

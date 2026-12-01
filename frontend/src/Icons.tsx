@@ -1,4 +1,10 @@
 const paths = {
+  home: 'm3 10 9-7 9 7v10H3zm6 10v-6h6v6',
+  cases: 'M3 7h18v13H3zm5 0V4h8v3M3 12h18m-11 0v2h4v-2',
+  review: 'M5 3h14v18H5zm3 9 3 3 5-6',
+  bell: 'M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zm5 3h4',
+  user: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM5 21v-2a7 7 0 0 1 14 0v2',
+
   ledger: 'M5 3h14v18H5zM8 8h8m-8 4h8m-8 4h5',
   late: 'M12 7v5l3 2m6-2a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   owner: 'M4 7h16v10H4zM4 10h16m-5 4h2',

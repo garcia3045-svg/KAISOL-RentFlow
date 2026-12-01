@@ -9,6 +9,9 @@ async function login(page: Page, role: 'admin' | 'accounting' | 'reviewer' | 'cs
 async function logout(page: Page) {
   const close = page.getByRole('button', { name: 'サポートを閉じる' });
   if (await close.isVisible()) await close.click();
+  if (await page.getByRole('button', { name: 'ユーザーメニュー' }).isVisible()) {
+    await page.getByRole('button', { name: 'ユーザーメニュー' }).click();
+  }
   await page.getByRole('button', { name: 'ログアウト' }).click();
   await expect(page.getByLabel('ユーザー名')).toBeVisible();
 }
@@ -33,11 +36,26 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   expect(support!.y).toBeGreaterThanOrEqual(workspace!.y + workspace!.height);
   const images = process.env.RENTFLOW_DOC_SCREENSHOTS;
   if (images) await page.screenshot({ path: `${images}/operations-${info.project.name}.png`, scale: 'css' });
+  const redesign = process.env.RENTFLOW_REDESIGN_SCREENSHOTS;
+  async function capture(name: string, all = false, focus?: string) {
+    if (!redesign || (!all && info.project.name !== 'desktop')) return;
+    await page.locator('.workspace-content').evaluate(element => element.scrollTo(0, 0));
+    if (focus) await page.locator(focus).evaluate(element => element.scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: `${redesign}/${name}.png`, scale: 'css', animations: 'disabled' });
+  }
+  await expect(page.getByRole('button', { name: /^SMS督促待ち/ })).not.toContainText('—');
+  await capture(info.project.name === 'desktop' ? '01-rental-home' : info.project.name === 'mobile' ? '09-rental-mobile' : '10-rental-tablet', true);
   const currentMonth = today.slice(0, 7);
   const collectMonth = await monthSelect.locator('option').nth(info.project.name === 'desktop' ? 1 : 2).getAttribute('value');
   await monthSelect.selectOption(collectMonth!);
-  await page.getByRole('button', { name: '滞納・督促管理', exact: true }).click();
+  const smsQueue = page.getByRole('button', { name: /^SMS督促待ち/ });
+  await expect(smsQueue).not.toContainText('—');
+  const smsCount = Number(await smsQueue.locator('strong').textContent());
+  await smsQueue.click();
+  await expect(page.getByLabel('督促対象', { exact: true })).toHaveValue('sms-wait');
   await expect(page.getByRole('heading', { name: 'RentFlow Collect' })).toBeVisible();
+  await expect(page.getByRole('searchbox', { name: '督促対象を検索' })).toBeVisible();
+  await capture('04-collections');
   await page.getByRole('searchbox', { name: '督促対象を検索' }).fill('佐藤');
   const collectRow = page.getByRole('row').filter({ hasText: '佐藤' });
   await collectRow.getByRole('button', { name: 'SMSプレビュー', exact: true }).click();
@@ -46,23 +64,37 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   if (info.project.name === 'desktop') {
     await mock.getByRole('button', { name: '確認して模擬送信' }).click();
     await expect(page.getByText(/模擬処理 1件/)).toBeVisible();
+    await page.getByRole('button', { name: 'ホーム', exact: true }).click();
+    await expect(smsQueue.locator('strong')).toHaveText(String(smsCount - 1));
   } else {
     await mock.getByRole('button', { name: 'プレビューを閉じる' }).click();
   }
-  await page.getByRole('button', { name: '契約・法務', exact: true }).click();
-  await page.getByLabel('契約案件').selectOption({ index: 1 });
+  await page.getByRole('button', { name: '売買・契約', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '売買・契約ダッシュボード' })).toBeVisible();
+  const cases = page.getByRole('region', { name: '売買案件一覧' });
+  await expect(cases.getByRole('button').first()).toBeVisible();
+  await capture('02-sales-home');
+  await cases.getByRole('button').first().click();
+  await expect(page.getByRole('button', { name: '契約書類を開く' })).toBeVisible();
+  await capture('06-case-detail');
+  await page.getByRole('button', { name: '契約書類を開く' }).click();
   await expect(page.getByRole('textbox', { name: '書類本文' })).toHaveValue(/28000000/);
+  await capture('07-contract-editor');
   await page.getByRole('button', { name: '差分比較', exact: true }).click();
   await page.getByLabel('修正前').selectOption({ label: '版 1' });
   await page.getByLabel('修正後').selectOption({ label: '版 2' });
   await page.getByRole('button', { name: '差分を比較', exact: true }).click();
   await expect(page.locator('.diff-replace')).toContainText('27500000');
   await expect(page.locator('.diff-replace')).toContainText('28000000');
-  await page.getByRole('button', { name: '入金管理', exact: true }).click();
+  await capture('08-contract-diff', false, '.diff-replace');
+  await page.getByRole('button', { name: '賃貸管理', exact: true }).click();
+  await page.getByRole('button', { name: '入金', exact: true }).click();
   await monthSelect.selectOption(currentMonth);
+  await expect(page.getByRole('region', { name: '入金一覧' })).toBeVisible();
+  await capture('03-payments');
   if (info.project.name === 'tablet') {
     await monthSelect.selectOption(await monthSelect.locator('option').nth(1).getAttribute('value') as string);
-    await page.getByRole('button', { name: 'オーナー送金', exact: true }).click();
+    await page.getByRole('button', { name: '送金', exact: true }).click();
     await page.getByRole('button', { name: 'オーナー向け明細書', exact: true }).click();
     await page.getByRole('button', { name: /D30.*の明細書を開く/ }).click();
     await page.getByRole('button', { name: '明細書をプレビュー' }).click();
@@ -93,6 +125,7 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await page.getByRole('searchbox').fill('高橋');
   const matched = page.getByRole('row').filter({ hasText: '高橋' });
   await expect(matched.getByText('入金済', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '督促', exact: true }).click();
   await page.getByRole('button', { name: '滞納者一覧' }).click();
   if (images && info.project.name === 'desktop') {
     await page.screenshot({ path: `${images}/operations-delinquency.png`, scale: 'css' });
@@ -108,6 +141,7 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   await expect(page.getByText('架空の折返し予定を確認', { exact: true })).toBeVisible();
   await page.getByText('対応履歴', { exact: true }).click();
   await expect(page.getByText(/対応済み · デモ経理担当.*架空の折返し予定を確認/)).toBeVisible();
+  await page.getByRole('button', { name: '入金', exact: true }).click();
   await page.getByRole('button', { name: '照合要確認', exact: true }).click();
   const unresolved = page.getByRole('button', { name: 'カクウデモフメイの照合を確認' });
   await unresolved.click();
@@ -124,17 +158,18 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   if (images && info.project.name === 'desktop') {
     await page.screenshot({ path: `${images}/operations-import-history.png`, scale: 'css' });
   }
-  await page.getByRole('button', { name: 'オーナー送金' }).click();
+  await page.getByRole('button', { name: '送金', exact: true }).click();
   if (images && info.project.name === 'desktop') {
     await page.screenshot({ path: `${images}/operations-owner.png`, scale: 'css' });
   }
+  await capture('05-remittance');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを確認へ回す' }).click();
   await expect(page.getByRole('row').filter({ hasText: '青山レジデンス' }).getByText('確認待ち', { exact: true })).toBeVisible();
   await logout(page);
   await login(page, 'reviewer');
   await monthSelect.selectOption(month);
-  await page.getByRole('button', { name: 'オーナー送金', exact: true }).click();
+  await page.getByRole('button', { name: '送金', exact: true }).click();
   await page.getByLabel('明細の状態').selectOption('pending');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '青山レジデンスを承認' }).click();
@@ -212,4 +247,57 @@ test('walks the sales presentation from bank reconciliation to an approved devel
   if (images && info.project.name === 'desktop') {
     await page.screenshot({ path: `${images}/operations-ceo-desktop.png`, scale: 'css' });
   }
+});
+
+test('keeps the workspace, month and dirty forms through navigation', async ({ page }, info) => {
+  await page.goto('/');
+  await login(page, 'reviewer');
+  const rental = page.getByRole('navigation', { name: '賃貸管理', exact: true });
+  const sales = page.getByRole('navigation', { name: '売買・契約', exact: true });
+  await expect(rental.getByRole('button')).toHaveText(['ホーム', '入金', '督促', '送金']);
+  const month = page.getByLabel('対象月');
+  await expect(month.locator('option')).toHaveCount(3);
+  await month.selectOption({ index: 1 });
+  const savedMonth = await month.inputValue();
+  await page.getByRole('button', { name: '売買・契約', exact: true }).click();
+  await expect(sales.getByRole('button')).toHaveText(['ホーム', '案件', '書類', '審査']);
+  await expect(month).toHaveValue(savedMonth);
+  await expect(page.getByRole('button', { name: '新規売買案件' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'ユーザーメニュー' }).click();
+  await expect(page.getByRole('button', { name: '管理会社設定・データ交換' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'ユーザーメニュー' }).click();
+  const schedule = page.getByRole('button', { name: /^契約・決済・引渡予定/ });
+  const expectedCases = Number(await schedule.locator('strong').textContent());
+  await schedule.click();
+  await expect(page.getByRole('region', { name: '売買案件一覧' }).getByRole('button')).toHaveCount(expectedCases);
+  await page.reload();
+  await expect(page.getByRole('button', { name: '売買・契約', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(month).toHaveValue(savedMonth);
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: '売買・契約ダッシュボード' })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: /契約・決済・引渡予定/ })).toBeVisible();
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '売買・契約ダッシュボード' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  if (info.project.name === 'tablet') {
+    const viewport = page.viewportSize()!;
+    await page.setViewportSize({ width: viewport.height, height: viewport.width });
+    await expect(sales.getByRole('button')).toHaveCount(4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  if (info.project.name !== 'desktop') return;
+  await logout(page);
+  await login(page, 'accounting');
+  await page.getByRole('button', { name: '売買・契約', exact: true }).click();
+  await page.getByRole('button', { name: '新規売買案件' }).click();
+  await page.getByLabel('案件名').fill('未保存の架空案件');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.evaluate(() => history.back());
+  await expect(page.getByLabel('案件名')).toHaveValue('未保存の架空案件');
+  await expect(page).toHaveURL(/filter=new/);
+  page.once('dialog', dialog => dialog.accept());
+  await page.evaluate(() => history.back());
+  await expect(page.getByRole('heading', { name: '売買・契約ダッシュボード' })).toBeVisible();
 });

@@ -40,16 +40,20 @@ const blankCase = (): Case => ({
 });
 const blankRule = (): Rule => ({ kind: 'all', target: '', text: '', reason: '', candidate: '', severity: 'notice', references_law: false, basis: null });
 
-export function Legal({ account, onDirty }: { account: Account; onDirty: (value: boolean) => void }) {
+export function Legal({ account, onDirty, caseId, queue, create, settingsOnly, reviewing, factsOnly, onDocument, onReview, onCase, onCloseNew }: {
+  account: Account; onDirty: (value: boolean) => void; caseId?: number; queue?: string;
+  create?: boolean; settingsOnly?: boolean; reviewing?: boolean; factsOnly?: boolean;
+  onDocument: () => void; onReview: () => void; onCloseNew: () => void; onCase: (id: number, saved?: boolean) => void;
+}) {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [caseForm, setCaseForm] = useState<Case | null>(null);
+  const [caseForm, setCaseForm] = useState<Case | null>(() => create && ['admin', 'accountant'].includes(account.role) ? blankCase() : null);
   const [kind, setKind] = useState<Kind>('contract');
   const [document, setDocument] = useState<Document | null>(null);
   const [text, setText] = useState('');
   const [reason, setReason] = useState('');
   const [auto, setAuto] = useState(true);
-  const [pane, setPane] = useState<'review' | 'diff' | 'history'>('review');
+  const [pane, setPane] = useState<'editor' | 'review' | 'diff' | 'history'>(reviewing ? 'review' : 'editor');
   const [before, setBefore] = useState('');
   const [after, setAfter] = useState('');
   const [granularity, setGranularity] = useState('paragraph');
@@ -76,7 +80,16 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
     try { await operation(); } catch (cause) { setError((cause as Error).message); }
     finally { setBusy(false); }
   }
-  useEffect(() => { void run(async () => setCatalog(await request<Catalog>(root + '/cases'))); }, []);
+  useEffect(() => {
+    void run(async () => {
+      setCatalog(await request<Catalog>(root + '/cases'));
+      if (caseId) await openCase(String(caseId));
+      if (settingsOnly) {
+        const response = await request<Settings>(root + '/settings');
+        setSettings(response); setTemplate(response.templates[templateKind]);
+      }
+    });
+  }, []);
   useEffect(() => { onDirty(changed || Boolean(caseForm) || templateDirty || ruleDirty); }, [changed, caseForm, templateDirty, ruleDirty, onDirty]);
 
   function display(value: Document | null) {
@@ -86,8 +99,14 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
   async function openCase(id: string) {
     const base = `${root}/cases/${id}`;
     const value = await request<Detail>(base);
-    const first = value.versions.find(row => row.kind === 'contract');
-    setDetail(value); setCaseForm(null); setKind('contract'); setDiff(null); setPane('review');
+    const latest = value.versions.filter((row, index, all) => all.findIndex(candidate => candidate.kind === row.kind) === index);
+    const queuedStatus = queue === 'review' ? 'pending' : queue === 'finalize' ? 'approved' : queue;
+    const nextKind = queue === 'create'
+      ? (['contract', 'disclosure'] as const).find(candidate => !latest.some(row => row.kind === candidate))
+      : latest.find(row => row.status === queuedStatus)?.kind;
+    const selected = nextKind ?? 'contract';
+    const first = latest.find(row => row.kind === selected);
+    setDetail(value); setCaseForm(null); setKind(selected); setDiff(null); setPane(reviewing ? 'review' : 'editor');
     display(first ? await request<Document>(base + '/versions/' + first.id) : null);
   }
 
@@ -104,26 +123,23 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
 
   const query = new URLSearchParams({ before, after, unit: granularity }).toString();
   return <section className="legal-workspace">
-    <h2 tabIndex={-1} data-work-heading>RentFlow Legal</h2>
+    {detail && <h2 tabIndex={-1} data-work-heading>{detail.title}</h2>}
     <p className="warning">{catalog?.disclaimer ?? '架空案件の検証用 · 専門家確認を行ってください。'}</p>
     {error && <p role="alert" className="error">{error}</p>}
     {notice && <p role="status" className="success">{notice}</p>}
     {busy && <p role="status" className="loading">案件を処理中…</p>}
-    <div className="actions legal-top">
+    {!create && !settingsOnly && <div className="actions legal-top">
       <label>契約案件<select value={detail?.id ?? ''} disabled={busy || !catalog} onChange={event => {
-        if (event.target.value && confirmation()) void run(() => openCase(event.target.value));
+        if (event.target.value) onCase(Number(event.target.value));
       }}><option value="">案件を選択</option>{catalog?.cases.map(item =>
         <option key={item.id} value={item.id}>{item.title} · {item.progress}</option>)}</select></label>
       {writer && <button disabled={busy} onClick={() => { if (confirmation()) setCaseForm(blankCase()); }}>新規案件</button>}
       {writer && detail && <button disabled={busy} onClick={() => setCaseForm(detail)}>案件情報を編集</button>}
-      {account.role === 'admin' && <button disabled={busy} onClick={() => void run(async () => {
-        const response = await request<Settings>(root + '/settings');
-        setSettings(response); setTemplate(response.templates[templateKind]);
-      })}>テンプレート・審査設定</button>}
-    </div>
+    </div>}
     {caseForm && <form className="owner-settings-form" onSubmit={event => {
       event.preventDefault(); void run(async () => {
         const value = await post<Detail>(root + '/cases' + (caseForm.id ? '?cid=' + caseForm.id : ''), caseForm);
+        if (!caseForm.id && value.id) { onCase(value.id, true); return; }
         setCatalog(await request<Catalog>(root + '/cases')); await openCase(String(value.id));
         setNotice('案件情報を保存しました。');
       });
@@ -145,7 +161,9 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
           {['準備中', '審査中', '決済待ち', '完了'].map(value => <option key={value}>{value}</option>)}</select></label>
       </div>
       <div className="actions"><button type="button" onClick={() => {
-        if (window.confirm('案件情報の編集を閉じますか？')) setCaseForm(null);
+        if (!window.confirm('案件情報の編集を閉じますか？')) return;
+        if (create) onCloseNew();
+        else setCaseForm(null);
       }}>閉じる</button><button className="primary" disabled={busy}>案件情報を保存</button></div>
     </form>}
     {settings && <details open className="collect-editor">
@@ -195,10 +213,14 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
       <details><summary>設定監査履歴</summary><ul>{settings.history.map(event =>
         <li key={event.id}>{JST(event.created_at)} JST · {event.actor} · {event.action}</li>)}</ul></details>
     </details>}
-    {detail && <>
-      <div className="collect-editor"><strong>{detail.title}</strong><p>{detail.seller} → {detail.buyer} · {detail.property}</p>
-        <small>担当 {detail.assignee || '未割当'} · 宅建士 {detail.examiner || '未割当'}</small></div>
-      <div className="actions legal-top">
+    {detail && !caseForm && <>
+      <details open={factsOnly || undefined} className="collect-editor case-facts"><summary>案件概要 · {detail.progress}</summary>
+        <p>{detail.seller} → {detail.buyer} · {detail.property}</p>
+        <small>担当 {detail.assignee || '未割当'} · 宅建士 {detail.examiner || '未割当'}</small>
+        <p>契約 {detail.contract_date || '未定'} · 決済 {detail.settlement_date || '未定'} · 引渡 {detail.delivery_date || '未定'}</p></details>
+      {factsOnly ? <div className="actions"><button className="primary" onClick={onDocument}>契約書類を開く</button>
+        <button onClick={onReview}>審査を開く</button></div> : <>
+      <div className="actions legal-top legal-document-tools">
         <label>書類種別<select aria-label="書類種別" disabled={busy} value={kind} onChange={event => {
           const next = event.target.value as Kind;
           if (!confirmation()) return;
@@ -206,8 +228,8 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
           const first = detail.versions.find(row => row.kind === next);
           void run(async () => display(first ? await request<Document>(path + '/versions/' + first.id) : null));
         }}>{Object.entries(catalog?.kinds ?? {}).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        {writer && <button disabled={busy} onClick={() => { if (confirmation()) void run(() => saveVersion('generate', '案件情報から生成')); }}>テンプレートから生成</button>}
-        {writer && <label className="button file-action">原本を取り込む<input type="file" accept=".docx,.pdf" disabled={busy}
+        {writer && pane === 'editor' && <button disabled={busy} onClick={() => { if (confirmation()) void run(() => saveVersion('generate', '案件情報から生成')); }}>テンプレートから生成</button>}
+        {writer && (pane === 'editor' || pane === 'history') && <label className="button file-action legal-file">原本を取り込む<input type="file" accept=".docx,.pdf" disabled={busy}
           onChange={event => {
             const file = event.target.files?.[0]; event.target.value = '';
             if (!file || !confirmation()) return;
@@ -220,8 +242,12 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
             });
           }} /></label>}
       </div>
-      <div className="legal-grid">
-        <section className="collect-editor">
+      <nav className="context-nav legal-mode" aria-label="書類ワークスペース">
+        {([['editor', '本文'], ['review', 'ルール検査'], ['diff', '差分比較'], ['history', '原本・履歴']] as const).map(([key, label]) =>
+          <button key={key} aria-current={pane === key ? 'page' : undefined} onClick={() => setPane(key)}>{label}</button>)}
+      </nav>
+      <div className={'legal-grid legal-pane-' + pane}>
+        <section className="collect-editor legal-editor">
           <div className="actions legal-top"><h3>書類本文</h3>
             <label>版<select aria-label="表示する版" value={document?.id ?? ''} disabled={busy} onChange={event => {
               if (confirmation()) void run(async () => display(await request<Document>(path + '/versions/' + event.target.value)));
@@ -257,11 +283,7 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
             </div>}
           </> : <p className="empty">原本を取り込むか、テンプレートから下書きを作成してください。</p>}
         </section>
-        <section className="collect-editor">
-          <div className="actions owner-tabs">
-            {([['review', 'ルール検査'], ['diff', '差分比較'], ['history', '原本・履歴']] as const).map(([key, label]) =>
-              <button key={key} aria-pressed={pane === key} onClick={() => setPane(key)}>{label}</button>)}
-          </div>
+        {pane !== 'editor' && <section className="collect-editor legal-inspector">
           {pane === 'review' && <>
             <h3>ルール検査結果</h3>
             {document && <button disabled={busy || changed} onClick={() => void run(async () =>
@@ -276,7 +298,10 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
                 <button onClick={() => {
                   const editor = window.document.querySelector<HTMLTextAreaElement>('[aria-label="書類本文"]');
                   const start = editor?.value.indexOf(issue.target) ?? -1;
-                  if (editor && start >= 0) { editor.focus(); editor.setSelectionRange(start, start + issue.target.length); }
+                  if (editor && start >= 0) {
+                    setPane('editor');
+                    requestAnimationFrame(() => { editor.focus(); editor.setSelectionRange(start, start + issue.target.length); });
+                  }
                 }}>本文の箇所へ</button>
                 {document.id === latest && !['approved', 'finalized'].includes(document.status) &&
                   ([[writer && Boolean(issue.candidate), 'adopt', '候補を採用'], [writer, 'reject', '候補を却下'],
@@ -305,7 +330,7 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
             </div>
             {diff && <>
               <div className="actions">{diff.changes.filter(change => change.kind !== 'equal').map(change =>
-                <a key={change.index} href={'#legal-change-' + change.index}>変更 {change.index + 1}</a>)}</div>
+                <button key={change.index} onClick={() => window.document.getElementById('legal-change-' + change.index)?.scrollIntoView({ block: 'center' })}>変更 {change.index + 1}</button>)}</div>
               <div className="legal-diff legal-diff-labels"><strong>修正前</strong><strong>修正後</strong></div>
               {diff.changes.map(change => <div className={`legal-diff diff-${change.kind}`} key={change.index} id={'legal-change-' + change.index}>
                 <div className="diff-before">{change.before}</div><div className="diff-after">{change.after}</div>
@@ -318,8 +343,9 @@ export function Legal({ account, onDirty }: { account: Account; onDirty: (value:
               {' '}<a href={`${path}/originals/${item.id}/download`}>原本</a></li>)}</ul>
             <ul>{detail.history.map(item => <li key={item.id}>{JST(item.created_at)} JST · {item.actor} · {item.action} · {item.detail}</li>)}</ul>
           </>}
-        </section>
+        </section>}
       </div>
+      </>}
     </>}
   </section>;
 }

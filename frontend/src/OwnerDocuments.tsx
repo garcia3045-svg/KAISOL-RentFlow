@@ -5,7 +5,7 @@ export type Company = {
   name: string; address: string; phone: string; email: string; color: string;
   show_rooms: boolean; notes: string; logo: string | null;
 };
-type Owner = {
+export type Owner = {
   id: string; name: string; properties: { id: string; name: string }[]; total: number; complete: number;
   ready: boolean; recipient: string; prepared: boolean;
 };
@@ -64,7 +64,10 @@ function Preview({ document, path }: { document: Document; path: string }) {
   </article>;
 }
 
-export function OwnerDocuments({ month, role, onDirty }: { month: string; role: Account['role']; onDirty: (dirty: boolean) => void }) {
+export const needsPreparation = (owner: Owner) => owner.ready && !owner.prepared;
+
+export function OwnerDocuments({ month, role, onDirty, waiting = false }: { waiting?: boolean; month: string; role: Account['role']; onDirty: (dirty: boolean) => void }) {
+  const [onlyWaiting, setOnlyWaiting] = useState(waiting);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [active, setActive] = useState('');
@@ -75,7 +78,7 @@ export function OwnerDocuments({ month, role, onDirty }: { month: string; role: 
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const root = `/api/months/${month}/owner-documents`;
-  const visible = owners.filter(row => (row.name + ' ' + row.properties.map(prop => prop.name).join(' '))
+  const visible = owners.filter(row => (!onlyWaiting || needsPreparation(row)) && (row.name + ' ' + row.properties.map(prop => prop.name).join(' '))
     .normalize('NFKC').toLowerCase().includes(query.normalize('NFKC').trim().toLowerCase()));
   const ready = owners.filter(row => row.ready);
   const target = owners.find(row => row.id === active);
@@ -102,7 +105,7 @@ export function OwnerDocuments({ month, role, onDirty }: { month: string; role: 
 
   return <section className="owner-documents" aria-label="オーナー向け個別明細書">
     <div className="toolbar ledger-toolbar"><h2>オーナー向け個別明細書</h2>
-      <input type="search" aria-label="明細書のオーナー・物件検索" placeholder="オーナー名・物件名" value={query}
+      <label className="check-label"><input type="checkbox" checked={onlyWaiting} onChange={event => { setOnlyWaiting(event.target.checked); setSelected([]); }} /> 送付準備待ちのみ</label><input type="search" aria-label="明細書のオーナー・物件検索" placeholder="オーナー名・物件名" value={query}
         onChange={event => setQuery(event.target.value)} /></div>
     {busy && <p className="loading" role="status">明細書を確認中…</p>}
     {error && <p role="alert" className="error">{error}</p>}
